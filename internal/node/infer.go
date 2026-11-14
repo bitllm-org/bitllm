@@ -689,6 +689,11 @@ func (n *Node) handleInfer(s network.Stream) {
 		}
 		wait = time.Duration(ms) * time.Millisecond
 	}
+	if n.fileDenied(remote, s.Conn().RemoteMultiaddr().String()) {
+		n.refused.deny.Add(1)
+		reply(403, msgDenied)
+		return
+	}
 	status, msg, a := n.admit(remote, meta.Model, time.Now(), wait, amount)
 	if a.w == nil && status != 0 {
 		reply(status, msg)

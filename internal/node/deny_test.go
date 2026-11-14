@@ -187,3 +187,39 @@ func TestAttributionNeedsCountersignedReceipt(t *testing.T) {
 		t.Fatalf("a rejected receipt wrote an attribution line: %v", err)
 	}
 }
+
+// TestDenyFile: deny.txt refuses a peer id, and an IP on direct connections
+// only, and a later edit takes effect without a restart.
+func TestDenyFile(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := testNode(t, ctx, Config{})
+	bad, good := randomPeer(t), randomPeer(t)
+	path := filepath.Join(n.cfg.DataDir, "deny.txt")
+	if n.fileDenied(bad, "/ip4/1.2.3.4/tcp/4001") {
+		t.Fatal("denied with no file")
+	}
+	if err := os.WriteFile(path, []byte("# note\n"+bad.String()+" # why\n5.6.7.8\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.denyFile.checked = time.Time{}
+	if !n.fileDenied(bad, "/ip4/1.2.3.4/tcp/4001") {
+		t.Fatal("peer id not denied")
+	}
+	if !n.fileDenied(good, "/ip4/5.6.7.8/udp/4001/quic-v1") {
+		t.Fatal("ip not denied")
+	}
+	if n.fileDenied(good, "/ip4/5.6.7.8/tcp/4001/p2p/"+bad.String()+"/p2p-circuit") {
+		t.Fatal("relay address must not match an ip")
+	}
+	if n.fileDenied(good, "/ip4/9.9.9.9/tcp/4001") {
+		t.Fatal("unlisted peer denied")
+	}
+	if err := os.WriteFile(path, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	n.denyFile.checked = time.Time{}
+	if n.fileDenied(bad, "/ip4/1.2.3.4/tcp/4001") {
+		t.Fatal("still denied after the file was emptied")
+	}
+}
