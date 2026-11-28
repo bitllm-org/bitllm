@@ -47,13 +47,14 @@ func (n *Node) repLoadLocked() {
 		return
 	}
 	r.loaded = true
-	r.f.IDs = map[string]*repEntry{}
+	r.f = repFile{IDs: map[string]*repEntry{}}
 	b, err := os.ReadFile(n.repPath())
 	if err == nil {
-		if json.Unmarshal(b, &r.f) == nil && r.f.IDs != nil {
+		var cur repFile // fresh, so an old-format file leaves IDs nil
+		if json.Unmarshal(b, &cur) == nil && cur.IDs != nil {
+			r.f = cur
 			return
 		}
-		r.f = repFile{IDs: map[string]*repEntry{}}
 		var old map[string]int64 // first format: id -> first seen
 		if json.Unmarshal(b, &old) == nil {
 			for id, t := range old {
