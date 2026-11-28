@@ -161,7 +161,7 @@ func (n *Node) tryTakeLocked(p peer.ID, class int, open bool, peerCap int32) boo
 		return false
 	}
 	if class == classThrottled {
-		if n.throttleInflight >= n.throttleSlots() {
+		if n.throttleInflight >= n.throttleCapLocked() {
 			return false
 		}
 		if n.inflight.Load() >= int32(n.cfg.Concurrency)-n.throttleReserve() {
@@ -176,7 +176,9 @@ func (n *Node) tryTakeLocked(p peer.ID, class int, open bool, peerCap int32) boo
 		if n.peerSlots[p] >= peerCap {
 			return false
 		}
-	} else if n.peerSlots[p] >= n.perPeerSlots() && n.otherWaiterLocked(p) {
+	} else if lim := n.perPeerSlots(); open && n.openPerPeerSlots() < lim && n.peerSlots[p] >= n.openPerPeerSlots() && n.otherWaiterLocked(p) {
+		return false
+	} else if n.peerSlots[p] >= lim && n.otherWaiterLocked(p) {
 		return false
 	}
 	n.inflight.Add(1)
@@ -347,7 +349,7 @@ func (n *Node) fitsLocked(w *waiter) bool {
 		return false
 	}
 	if w.class == classThrottled {
-		if n.throttleInflight >= n.throttleSlots() {
+		if n.throttleInflight >= n.throttleCapLocked() {
 			return false
 		}
 		if n.inflight.Load() >= int32(n.cfg.Concurrency)-n.throttleReserve() {
@@ -362,7 +364,11 @@ func (n *Node) fitsLocked(w *waiter) bool {
 		}
 		return n.peerSlots[w.peer] < cap
 	}
-	return n.peerSlots[w.peer] < n.perPeerSlots() || !n.otherWaiterLocked(w.peer)
+	lim := n.perPeerSlots()
+	if w.open {
+		lim = min(lim, n.openPerPeerSlots())
+	}
+	return n.peerSlots[w.peer] < lim || !n.otherWaiterLocked(w.peer)
 }
 
 // otherWaiterLocked reports whether a normal peer other than p has a request

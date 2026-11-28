@@ -10,62 +10,133 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
-// Peer ids are free, so an uninvited node's first hours on this server are a
-// probation: it is served like a throttled peer (one slot, spare slots only,
-// inside the shared throttled cap) until it has been known for
-// cfg.Probation. A new id therefore cannot crowd out anyone, and rotating ids
-// gains nothing. firstseen.json remembers when each id was first admitted.
-const maxProbationIDs = 200_000 // ids are free; past this, new ids stay on probation
+// Peer ids are free, so an uninvited node starts on probation: it is served
+// like a throttled peer (few slots, spare ones only, inside the shared
+// throttled cap). It graduates once this server has known it for
+// cfg.Probation AND it has used cfg.ProbationCredits on probation, and only
+// while today's cfg.GraduationsDaily allows. Waiting alone never graduates an
+// id, so pre-aging a stock of ids buys nothing, and a fresh id is never
+// better off than a throttled one, so rotating ids buys nothing either.
+const maxRep = 200_000 // ids are free; past this, new ids stay on probation
 
-type probationBook struct {
+type repEntry struct {
+	F int64 `json:"f"`           // first seen, unix seconds
+	C int64 `json:"c,omitempty"` // credits used while on probation
+	G int64 `json:"g,omitempty"` // graduated at, unix seconds; 0 = on probation
+}
+
+type repFile struct {
+	Day   string               `json:"day"`
+	Grads int                  `json:"grads"`
+	IDs   map[string]*repEntry `json:"ids"`
+}
+
+type reputation struct {
 	mu     sync.Mutex
-	m      map[string]int64 // peer id -> unix seconds first seen
+	f      repFile
 	loaded bool
 	dirty  bool
 	saved  time.Time
 }
 
-func (n *Node) firstSeenPath() string { return filepath.Join(n.cfg.DataDir, "firstseen.json") }
+func (n *Node) repPath() string { return filepath.Join(n.cfg.DataDir, "firstseen.json") }
 
-// onProbation records remote's first sighting and reports whether it is
-// still within the probation window at now.
-func (n *Node) onProbation(remote peer.ID, now time.Time) bool {
-	f := &n.probation
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if !f.loaded {
-		f.loaded = true
-		f.m = map[string]int64{}
-		if b, err := os.ReadFile(n.firstSeenPath()); err == nil {
-			_ = json.Unmarshal(b, &f.m)
-		} else if n.ledger != nil {
-			// First run: every peer the ledger already knows is established.
-			for id := range n.ledger.Snapshot() {
-				f.m[id] = 1
+func (n *Node) repLoadLocked() {
+	r := &n.rep
+	if r.loaded {
+		return
+	}
+	r.loaded = true
+	r.f.IDs = map[string]*repEntry{}
+	b, err := os.ReadFile(n.repPath())
+	if err == nil {
+		if json.Unmarshal(b, &r.f) == nil && r.f.IDs != nil {
+			return
+		}
+		r.f = repFile{IDs: map[string]*repEntry{}}
+		var old map[string]int64 // first format: id -> first seen
+		if json.Unmarshal(b, &old) == nil {
+			for id, t := range old {
+				e := &repEntry{F: t}
+				if t <= 1 {
+					e.G = 1
+				}
+				r.f.IDs[id] = e
 			}
-			f.dirty = true
+		}
+		r.dirty = true
+		return
+	}
+	if n.ledger != nil {
+		// First run: every peer the ledger already knows is established.
+		for id := range n.ledger.Snapshot() {
+			r.f.IDs[id] = &repEntry{F: 1, G: 1}
+		}
+		r.dirty = true
+	}
+}
+
+func (n *Node) repSaveLocked(now time.Time) {
+	r := &n.rep
+	if !r.dirty || now.Sub(r.saved) < 30*time.Second {
+		return
+	}
+	r.saved = now
+	if b, err := json.Marshal(r.f); err == nil {
+		tmp := n.repPath() + ".tmp"
+		if os.WriteFile(tmp, b, 0o600) == nil && os.Rename(tmp, n.repPath()) == nil {
+			r.dirty = false
 		}
 	}
+}
+
+// onProbation records remote's first sighting, graduates it when it has
+// earned it, and reports whether it is still on probation at now.
+func (n *Node) onProbation(remote peer.ID, now time.Time) bool {
+	r := &n.rep
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n.repLoadLocked()
+	defer n.repSaveLocked(now)
 	id := remote.String()
-	t, ok := f.m[id]
+	e, ok := r.f.IDs[id]
 	if !ok {
-		if len(f.m) >= maxProbationIDs {
+		if len(r.f.IDs) >= maxRep {
 			return true
 		}
-		t = now.Unix()
-		f.m[id] = t
-		f.dirty = true
+		e = &repEntry{F: now.Unix()}
+		r.f.IDs[id] = e
+		r.dirty = true
 	}
-	if f.dirty && now.Sub(f.saved) > 30*time.Second {
-		f.saved = now
-		if b, err := json.Marshal(f.m); err == nil {
-			tmp := n.firstSeenPath() + ".tmp"
-			if os.WriteFile(tmp, b, 0o600) == nil && os.Rename(tmp, n.firstSeenPath()) == nil {
-				f.dirty = false
-			}
-		}
+	if e.G > 0 {
+		return false
 	}
-	return now.Sub(time.Unix(t, 0)) < n.cfg.Probation
+	if now.Sub(time.Unix(e.F, 0)) < n.cfg.Probation || e.C < n.cfg.ProbationCredits {
+		return true
+	}
+	if day := now.UTC().Format("2006-01-02"); r.f.Day != day {
+		r.f.Day, r.f.Grads = day, 0
+	}
+	if n.cfg.GraduationsDaily > 0 && r.f.Grads >= n.cfg.GraduationsDaily {
+		return true
+	}
+	e.G = now.Unix()
+	r.f.Grads++
+	r.dirty = true
+	return false
+}
+
+// repCharge adds credits a probation job used to its id's record.
+func (n *Node) repCharge(p peer.ID, credits int64, now time.Time) {
+	r := &n.rep
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n.repLoadLocked()
+	if e, ok := r.f.IDs[p.String()]; ok && e.G == 0 {
+		e.C += credits
+		r.dirty = true
+		n.repSaveLocked(now)
+	}
 }
 
 // throttleSlots is how many slots throttled and probation peers may hold
@@ -75,4 +146,21 @@ func (n *Node) throttleSlots() int32 {
 		return int32(n.cfg.ThrottleSlots)
 	}
 	return int32(max(1, n.cfg.Concurrency/6))
+}
+
+// throttleCapLocked is throttleSlots, doubled while normal load is light
+// (at most a quarter of the slots), so newcomers get more of an idle server
+// and give it back as soon as normal users arrive. The caller holds qmu.
+func (n *Node) throttleCapLocked() int32 {
+	c := n.throttleSlots()
+	if normal := n.inflight.Load() - n.throttleInflight; normal <= int32(n.cfg.Concurrency/4) {
+		c *= 2
+	}
+	return c
+}
+
+// openPerPeerSlots is how many slots one uninvited id may hold while others
+// wait: a quarter of the server, at least one, since ids are free.
+func (n *Node) openPerPeerSlots() int32 {
+	return int32(max(1, n.cfg.Concurrency/4))
 }

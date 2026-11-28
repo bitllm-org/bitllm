@@ -94,7 +94,9 @@ type Config struct {
 	Open             bool                   // serve uninvited nodes like members (any free slot, quota per node)
 	Allow            map[peer.ID]bool       // if set, serve only these peers (like members), and refuse every other peer
 	Deny             map[peer.ID]bool       // peers refused outright, before any quota or slot is considered
-	Probation        time.Duration          // an uninvited id is served like a throttled one until known this long; 0 = off
+	Probation        time.Duration          // an uninvited id is on probation (served like a throttled one) at least this long; 0 = off
+	ProbationCredits int64                  // and until it has used this many credits on probation
+	GraduationsDaily int                    // most ids that may leave probation per UTC day; 0 = no limit
 	ThrottleSlots    int                    // slots all throttled and probation peers may hold together; 0 = concurrency/6, at least 1
 	AttributionLog   bool                   // append the node id and address behind each receipt pseudonym to attribution.jsonl
 	OpenSlots        int                    // most slots uninvited nodes may hold on an open server; 0 = half
@@ -198,12 +200,12 @@ type Node struct {
 	peerSlots        map[peer.ID]int32
 	throttleInflight int32 // slots held by throttled and probation peers, under qmu
 	waiters          []*waiter
-	svc              atomic.Int64  // average job duration in ns, for the queue's ETA
-	refused          refusals      // why this server refused requests, for /status
-	attributionMu    sync.Mutex    // serializes appends to and rotation of attribution.jsonl
-	denyFile         denyFile      // deny.txt, reread when it changes
-	throttleFile     throttleFile  // throttle.txt, reread when it changes
-	probation        probationBook // firstseen.json, for --probation
+	svc              atomic.Int64 // average job duration in ns, for the queue's ETA
+	refused          refusals     // why this server refused requests, for /status
+	attributionMu    sync.Mutex   // serializes appends to and rotation of attribution.jsonl
+	denyFile         denyFile     // deny.txt, reread when it changes
+	throttleFile     throttleFile // throttle.txt, reread when it changes
+	rep              reputation   // firstseen.json: probation and graduation
 
 	started time.Time // when this node came up, shown by GET /status
 
