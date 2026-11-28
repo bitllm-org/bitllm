@@ -91,6 +91,17 @@ func (n *Node) repSaveLocked(now time.Time) {
 	}
 }
 
+// repFlush writes unsaved probation records now, for shutdown.
+func (n *Node) repFlush() {
+	r := &n.rep
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.loaded {
+		r.saved = time.Time{}
+		n.repSaveLocked(time.Now())
+	}
+}
+
 // onProbation records remote's first sighting, graduates it when it has
 // earned it, and reports whether it is still on probation at now.
 func (n *Node) onProbation(remote peer.ID, now time.Time) bool {

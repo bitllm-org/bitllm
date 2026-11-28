@@ -82,6 +82,32 @@ shows you who comes back on purpose. `--free-daily` caps what each id can take p
 answer is not a longer deny list but a rule that does not depend on identity: serve uninvited
 nodes less, or serve them a different model than members.
 
+### Without a restart: deny.txt and throttle.txt
+
+`<data dir>/deny.txt` takes the same node ids, one per line, plus IP addresses. The node rereads it
+when it changes, so you can add or remove a line while it runs. An IP line only matches a node
+that connects directly; one that comes in through a relay is matched by its id only.
+
+`<data dir>/throttle.txt` is for users you do not want to refuse but who should not crowd out
+everyone else, such as bulk automation. A listed node gets one slot, only while slots are free, and
+a smaller daily quota; `slots=2 daily=5000000` after the id changes those for that line. Refusing them outright often just makes them come back under a new id;
+throttling quietly does not.
+
+### New ids: --probation
+
+Rotating ids is cheap, so on an open server you can make every new uninvited id earn its share:
+
+```sh
+bitllm ... --open --probation 2h --probation-credits 2000000 --graduations-daily 10
+```
+
+A new id is served like a throttled one (few slots, spare capacity only) until this server has
+known it for `--probation` and it has used `--probation-credits` here, and at most
+`--graduations-daily` ids graduate per UTC day. Waiting alone never graduates an id, so a stock of
+pre-aged ids buys nothing. `--throttle-slots` caps the slots all throttled and probation nodes hold
+together (default: a sixth of `--concurrency`). Invited members are never on probation. On first start, every node the ledger already knows counts as graduated. The record is
+`firstseen.json` in the data dir.
+
 ## 4. Keep what you saw
 
 If the traffic targeted someone, they may need to know what was done. Before you restart anything,

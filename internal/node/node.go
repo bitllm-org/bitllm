@@ -449,6 +449,10 @@ func New(ctx context.Context, cfg Config) (*Node, error) {
 		n.seen = openFirstSeen(filepath.Join(cfg.DataDir, "seen.json"))
 		n.closers = append(n.closers, func() { n.seen.Close() })
 	}
+	if cfg.Probation > 0 {
+		// firstseen.json saves at most every 30s; write what is left on stop.
+		n.closers = append(n.closers, func() { n.repFlush() })
+	}
 	if n.receipts, err = receipts.Open(filepath.Join(cfg.DataDir, "receipts.jsonl"), key, n.host.ID(), n.receiptSeed); err != nil {
 		return nil, err
 	}
