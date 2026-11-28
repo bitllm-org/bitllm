@@ -322,6 +322,8 @@ func main() {
 	flag.BoolVar(&cfg.Open, "open", false, "serve uninvited nodes like members (any free slot, --free-daily per node), not only when idle")
 	flag.IntVar(&cfg.OpenSlots, "open-slots", 0, "with --open: most slots uninvited nodes may hold at once (default: half of --concurrency, at least 1)")
 	flag.Int64Var(&cfg.OpenDaily, "open-daily", 0, "with --open: credits all uninvited nodes together may use per UTC day, after which they are served only when idle (default 0: no limit)")
+	flag.DurationVar(&cfg.Probation, "probation", 0, "serve an uninvited node id like a throttled one (one spare slot) until this server has known it this long, e.g. 2h (default 0: off)")
+	flag.IntVar(&cfg.ThrottleSlots, "throttle-slots", 0, "slots throttled and probation peers may hold together (default 0: concurrency/6, at least 1)")
 	flag.Int64Var(&cfg.FreeDaily, "free-daily", 0, "credits each member may use per UTC day on this server; contributors are exempt (default 0: no limit)")
 	flag.Int64Var(&cfg.NewDaily, "new-daily", 0, "credits an uninvited node first seen here less than a day ago may use per UTC day, in place of --free-daily (0: off)")
 	flag.BoolVar(&cfg.OpenDailyHard, "open-daily-hard", false, "with --open: once --open-daily is spent, refuse uninvited nodes until 00:00 UTC rather than serve them when idle")

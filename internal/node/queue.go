@@ -161,6 +161,9 @@ func (n *Node) tryTakeLocked(p peer.ID, class int, open bool, peerCap int32) boo
 		return false
 	}
 	if class == classThrottled {
+		if n.throttleInflight >= n.throttleSlots() {
+			return false
+		}
 		if n.inflight.Load() >= int32(n.cfg.Concurrency)-n.throttleReserve() {
 			return false
 		}
@@ -180,6 +183,9 @@ func (n *Node) tryTakeLocked(p peer.ID, class int, open bool, peerCap int32) boo
 	if open {
 		n.openInflight.Add(1)
 	}
+	if class == classThrottled {
+		n.throttleInflight++
+	}
 	n.peerSlots[p]++
 	return true
 }
@@ -187,6 +193,9 @@ func (n *Node) tryTakeLocked(p peer.ID, class int, open bool, peerCap int32) boo
 // releaseLocked gives back the slot a granted waiter or a served job held.
 func (n *Node) releaseLocked(t ticket) {
 	n.inflight.Add(-1)
+	if t.throttle && n.throttleInflight > 0 {
+		n.throttleInflight--
+	}
 	if t.open {
 		n.openInflight.Add(-1)
 	}
@@ -320,6 +329,7 @@ func (n *Node) pickLocked() *waiter {
 	}
 	n.tryTakeLocked(best.peer, best.class, best.open, best.maxSlots) // it fits, so this cannot fail
 	best.t.peer, best.t.open = best.peer, best.open
+	best.t.throttle = best.class == classThrottled
 	best.t.start = now
 	n.dropLocked(best)
 	return best
@@ -337,6 +347,9 @@ func (n *Node) fitsLocked(w *waiter) bool {
 		return false
 	}
 	if w.class == classThrottled {
+		if n.throttleInflight >= n.throttleSlots() {
+			return false
+		}
 		if n.inflight.Load() >= int32(n.cfg.Concurrency)-n.throttleReserve() {
 			return false
 		}

@@ -109,6 +109,7 @@ type ticket struct {
 	limit    int64     // daily limit for key, 0 = none
 	reserved int64     // credits held against limit until the job ends
 	open     bool      // an uninvited node served because the server is --open
+	throttle bool      // holds one of the shared throttled slots
 	start    time.Time // when the job took its slot, for the service-time average
 
 	// An open job is also charged to the shared pool every uninvited node
@@ -137,7 +138,7 @@ func (n *Node) openSlots() int32 {
 // refusals counts why this server said no, for GET /status and GET /queue.
 // It is a small diagnostic, not policy: nothing reads it to decide anything.
 type refusals struct {
-	busy, queue, quota, allow, deny, throttled atomic.Int64
+	busy, queue, quota, allow, deny, throttled, probation atomic.Int64
 }
 
 func (r *refusals) snapshot() map[string]int64 {
@@ -148,6 +149,7 @@ func (r *refusals) snapshot() map[string]int64 {
 		"allow":     r.allow.Load(),
 		"deny":      r.deny.Load(),
 		"throttled": r.throttled.Load(),
+		"probation": r.probation.Load(),
 	}
 }
 
@@ -190,6 +192,11 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	// alone would not bound it.
 	open := !member && n.cfg.Open && n.quota.Room(openPool, n.cfg.OpenDaily, now) > 0
 	thRule, throttled := n.fileThrottled(remote, addr)
+	if !throttled && !member && n.cfg.Probation > 0 && n.onProbation(remote, now) {
+		throttled = true
+		thRule = throttleRule{slots: 1, daily: n.cfg.FreeDaily}
+		n.refused.probation.Add(1)
+	}
 	class := classMember
 	switch {
 	case throttled:
@@ -207,7 +214,7 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	// uninvited node on an open server shares one pool; anyone else pays
 	// against their account, or its node id when it has none. A throttled
 	// peer is always charged per node against its reduced daily cap.
-	t := ticket{peer: remote, open: open, limit: n.cfg.FreeDaily, poolLimit: n.cfg.OpenDaily, start: now}
+	t := ticket{peer: remote, open: open, throttle: class == classThrottled, limit: n.cfg.FreeDaily, poolLimit: n.cfg.OpenDaily, start: now}
 	if !member && n.seen != nil && n.seen.isNew(remote, now) {
 		// A node id costs nothing, so a new one gets less until it has been
 		// around a day.
