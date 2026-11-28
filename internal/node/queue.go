@@ -53,11 +53,16 @@ const (
 	classMember
 	classOpen
 	classIdle
+	classThrottled
 )
 
 // ageClass is a waiter's class after it has waited: one step better per
-// ageStep, but no better than a contributor.
+// ageStep, but no better than a contributor. Throttled peers never age up
+// ahead of normal users.
 func ageClass(w *waiter, now time.Time) int {
+	if w.class == classThrottled {
+		return classThrottled
+	}
 	bump := 0
 	if age := now.Sub(w.at); age > 0 {
 		bump = int(age / ageStep)
@@ -67,18 +72,20 @@ func ageClass(w *waiter, now time.Time) int {
 
 // waiter is one queued request.
 type waiter struct {
-	peer   peer.ID
-	model  string
-	class  int
-	at     time.Time
-	key    string        // quota key, "" when the job is not charged
-	limit  int64         // daily limit for key, 0 = none
-	amount int64         // credits to reserve for the job while it runs
-	open   bool          // an uninvited node served on an open server
-	pool   int64         // daily limit of the shared open pool, 0 = none
-	acct   string        // the peer's linked account, "" when it has none
-	ready  chan struct{} // closed when granted a slot
-	t      ticket
+	peer     peer.ID
+	model    string
+	class    int
+	at       time.Time
+	key      string        // quota key, "" when the job is not charged
+	limit    int64         // daily limit for key, 0 = none
+	amount   int64         // credits to reserve for the job while it runs
+	open     bool          // an uninvited node served on an open server
+	pool     int64         // daily limit of the shared open pool, 0 = none
+	acct     string        // the peer's linked account, "" when it has none
+	maxSlots int32         // per-peer concurrent slot cap when throttled
+	maxQ     int           // per-peer queue cap; 0 defaults to maxPerPeerQueue
+	ready    chan struct{} // closed when granted a slot
+	t        ticket
 
 	// evicted is closed when a request of a better class took this place in a
 	// full queue. Eviction and a grant both happen under Node.qmu and only on a
@@ -119,9 +126,29 @@ func (n *Node) perPeerSlots() int32 {
 	return int32(max(1, n.cfg.Concurrency/2))
 }
 
+// throttleReserve is how many serving slots are kept free for normal users
+// when a throttled peer asks for one: 3 on a 12-slot server, 1 on a 4-slot
+// server, 0 on a 1-slot server.
+func (n *Node) throttleReserve() int32 {
+	if n.cfg.Concurrency <= 1 {
+		return 0
+	}
+	return int32(max(1, n.cfg.Concurrency/4))
+}
+
+// nonThrottledWaiterLocked reports whether any normal peer is waiting.
+func (n *Node) nonThrottledWaiterLocked() bool {
+	for _, w := range n.waiters {
+		if w.state == waitPending && w.class != classThrottled {
+			return true
+		}
+	}
+	return false
+}
+
 // tryTakeLocked takes one slot for a request of class from p, if one fits.
 // The caller holds q.mu.
-func (n *Node) tryTakeLocked(p peer.ID, class int) bool {
+func (n *Node) tryTakeLocked(p peer.ID, class int, open bool, peerCap int32) bool {
 	if n.inflight.Load() >= int32(n.cfg.Concurrency) {
 		return false
 	}
@@ -130,14 +157,27 @@ func (n *Node) tryTakeLocked(p peer.ID, class int) bool {
 	if class == classIdle && n.inflight.Load() > 0 {
 		return false
 	}
-	if class == classOpen && n.openInflight.Load() >= n.openSlots() {
+	if open && n.openInflight.Load() >= n.openSlots() {
 		return false
 	}
-	if n.peerSlots[p] >= n.perPeerSlots() && n.otherWaiterLocked(p) {
+	if class == classThrottled {
+		if n.inflight.Load() >= int32(n.cfg.Concurrency)-n.throttleReserve() {
+			return false
+		}
+		if n.nonThrottledWaiterLocked() {
+			return false
+		}
+		if peerCap <= 0 {
+			peerCap = 1
+		}
+		if n.peerSlots[p] >= peerCap {
+			return false
+		}
+	} else if n.peerSlots[p] >= n.perPeerSlots() && n.otherWaiterLocked(p) {
 		return false
 	}
 	n.inflight.Add(1)
-	if class == classOpen {
+	if open {
 		n.openInflight.Add(1)
 	}
 	n.peerSlots[p]++
@@ -172,10 +212,17 @@ func (n *Node) queueCountsLocked(w *waiter) (pending, mine int) {
 	return pending, mine
 }
 
+func (w *waiter) peerQueueLimit() int {
+	if w.maxQ > 0 {
+		return w.maxQ
+	}
+	return maxPerPeerQueue
+}
+
 // enqueue adds a waiter if there is room. The caller holds q.mu.
 func (n *Node) enqueueLocked(w *waiter) bool {
 	pending, mine := n.queueCountsLocked(w)
-	if pending >= maxQueue || mine >= maxPerPeerQueue {
+	if pending >= maxQueue || mine >= w.peerQueueLimit() {
 		return false
 	}
 	if w.evicted == nil {
@@ -192,7 +239,7 @@ func (n *Node) enqueueLocked(w *waiter) bool {
 // waiter's reservations (dropReservation) after unlocking.
 func (n *Node) evictForLocked(w *waiter) *waiter {
 	pending, mine := n.queueCountsLocked(w)
-	if pending < maxQueue || mine >= maxPerPeerQueue {
+	if pending < maxQueue || mine >= w.peerQueueLimit() {
 		return nil
 	}
 	var victim *waiter
@@ -271,7 +318,7 @@ func (n *Node) pickLocked() *waiter {
 	if best == nil {
 		return nil
 	}
-	n.tryTakeLocked(best.peer, best.class) // it fits, so this cannot fail
+	n.tryTakeLocked(best.peer, best.class, best.open, best.maxSlots) // it fits, so this cannot fail
 	best.t.peer, best.t.open = best.peer, best.open
 	best.t.start = now
 	n.dropLocked(best)
@@ -286,17 +333,30 @@ func (n *Node) fitsLocked(w *waiter) bool {
 	if w.class == classIdle && n.inflight.Load() > 0 {
 		return false
 	}
-	if w.class == classOpen && n.openInflight.Load() >= n.openSlots() {
+	if w.open && n.openInflight.Load() >= n.openSlots() {
 		return false
+	}
+	if w.class == classThrottled {
+		if n.inflight.Load() >= int32(n.cfg.Concurrency)-n.throttleReserve() {
+			return false
+		}
+		if n.nonThrottledWaiterLocked() {
+			return false
+		}
+		cap := w.maxSlots
+		if cap <= 0 {
+			cap = 1
+		}
+		return n.peerSlots[w.peer] < cap
 	}
 	return n.peerSlots[w.peer] < n.perPeerSlots() || !n.otherWaiterLocked(w.peer)
 }
 
-// otherWaiterLocked reports whether a peer other than p has a request
+// otherWaiterLocked reports whether a normal peer other than p has a request
 // waiting, which is when one peer must give up its spare slots to it.
 func (n *Node) otherWaiterLocked(p peer.ID) bool {
 	for _, w := range n.waiters {
-		if w.state == waitPending && w.peer != p {
+		if w.state == waitPending && w.peer != p && w.class != classThrottled {
 			return true
 		}
 	}

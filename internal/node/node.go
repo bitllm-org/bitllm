@@ -199,6 +199,7 @@ type Node struct {
 	refused       refusals     // why this server refused requests, for /status
 	attributionMu sync.Mutex   // serializes appends to and rotation of attribution.jsonl
 	denyFile      denyFile     // deny.txt, reread when it changes
+	throttleFile  throttleFile // throttle.txt, reread when it changes
 
 	started time.Time // when this node came up, shown by GET /status
 

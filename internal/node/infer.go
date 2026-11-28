@@ -619,7 +619,8 @@ func (n *Node) handleInfer(s network.Stream) {
 	// A denied peer is refused before its body is read, so it cannot hold a
 	// reader slot or part of the byte budget while it waits. admit checks this
 	// again, for callers that do not come through here.
-	if n.cfg.Deny[remote] {
+	remoteAddr := s.Conn().RemoteMultiaddr().String()
+	if n.cfg.Deny[remote] || n.fileDenied(remote, remoteAddr) {
 		n.refused.deny.Add(1)
 		refuse(403, msgDenied)
 		return
@@ -689,12 +690,12 @@ func (n *Node) handleInfer(s network.Stream) {
 		}
 		wait = time.Duration(ms) * time.Millisecond
 	}
-	if n.fileDenied(remote, s.Conn().RemoteMultiaddr().String()) {
+	if n.fileDenied(remote, remoteAddr) {
 		n.refused.deny.Add(1)
 		reply(403, msgDenied)
 		return
 	}
-	status, msg, a := n.admit(remote, meta.Model, time.Now(), wait, amount)
+	status, msg, a := n.admitWithAddr(remote, remoteAddr, meta.Model, time.Now(), wait, amount)
 	if a.w == nil && status != 0 {
 		reply(status, msg)
 		return
