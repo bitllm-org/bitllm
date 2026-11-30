@@ -14,6 +14,7 @@ import (
 	"github.com/google/go-tdx-guest/abi"
 	pb "github.com/google/go-tdx-guest/proto/tdx"
 	"github.com/google/go-tdx-guest/verify"
+	"strings"
 )
 
 // MaxReport bounds an attestation report. A live one is about 60 KB.
@@ -67,16 +68,60 @@ type Verified struct {
 // VM's CPU and memory layout, which differ between replicas, so it is not
 // pinned.
 type Measurements struct {
-	Name        string // for error messages
-	MRTD        string
-	RTMR1       string
-	RTMR2       string
-	ComposeHash string
+	Name        string `json:"name,omitempty"` // for error messages
+	MRTD        string `json:"mrtd"`
+	RTMR1       string `json:"rtmr1"`
+	RTMR2       string `json:"rtmr2"`
+	ComposeHash string `json:"compose_hash"`
 }
 
 // Policy lists the builds a client accepts. Empty accepts nothing.
 type Policy struct {
-	Accept []Measurements
+	Accept []Measurements `json:"accept"`
+}
+
+// maxPolicyBuilds bounds a policy file.
+const maxPolicyBuilds = 256
+
+// ParsePolicy reads a policy file: {"accept": [{"name", "mrtd", "rtmr1",
+// "rtmr2", "compose_hash"}, ...]}, the measurements in hex as Verify reports
+// them for a build it does not know. A file decides what a client seals
+// prompts to, so anything unexpected in it is an error, not something to skip.
+func ParsePolicy(b []byte) (Policy, error) {
+	var p Policy
+	d := json.NewDecoder(bytes.NewReader(b))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&p); err != nil {
+		return Policy{}, fmt.Errorf("aci: bad policy: %w", err)
+	}
+	if d.More() {
+		return Policy{}, errors.New("aci: bad policy: text after the policy")
+	}
+	if len(p.Accept) == 0 || len(p.Accept) > maxPolicyBuilds {
+		return Policy{}, fmt.Errorf("aci: a policy lists 1 to %d builds, this one %d", maxPolicyBuilds, len(p.Accept))
+	}
+	for i := range p.Accept {
+		m := &p.Accept[i]
+		for _, f := range []struct {
+			name  string
+			v     *string
+			bytes int
+		}{{"mrtd", &m.MRTD, 48}, {"rtmr1", &m.RTMR1, 48}, {"rtmr2", &m.RTMR2, 48}, {"compose_hash", &m.ComposeHash, 32}} {
+			*f.v = strings.ToLower(trim0x(*f.v))
+			if raw, err := hex.DecodeString(*f.v); err != nil || len(raw) != f.bytes {
+				return Policy{}, fmt.Errorf("aci: bad policy: build %d: %s must be %d bytes in hex", i+1, f.name, f.bytes)
+			}
+		}
+		if len(m.Name) > 200 {
+			return Policy{}, fmt.Errorf("aci: bad policy: build %d: name is too long", i+1)
+		}
+	}
+	return p, nil
+}
+
+// With returns p with the builds of more added.
+func (p Policy) With(more Policy) Policy {
+	return Policy{Accept: append(append([]Measurements{}, p.Accept...), more.Accept...)}
 }
 
 // Verify checks a report fetched with nonce against the TEE vendor root, the
@@ -167,7 +212,10 @@ func Verify(raw []byte, nonce string, now time.Time, pol Policy) (*Verified, err
 		ComposeHash: compose,
 	}
 	if !pol.accepts(got) {
-		return nil, fmt.Errorf("aci: TEE build not on the accepted list (compose %s, mrtd %.16s…); update bitllm", compose, got.MRTD)
+		// The whole entry, so someone who has read that build's compose and
+		// decided to trust it can put it in a --tee-policy file as it is.
+		entry, _ := json.Marshal(got)
+		return nil, fmt.Errorf("aci: TEE build not on the accepted list; update bitllm, or accept it yourself with --tee-policy: %s", entry)
 	}
 
 	// Expiry and the E2EE key.

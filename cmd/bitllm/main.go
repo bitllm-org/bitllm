@@ -24,6 +24,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/bitllm-org/bitllm/internal/aci"
 	"github.com/bitllm-org/bitllm/internal/models"
 	"github.com/bitllm-org/bitllm/internal/netmap"
 	"github.com/bitllm-org/bitllm/internal/node"
@@ -330,6 +331,7 @@ func main() {
 	flag.Int64Var(&cfg.NewDaily, "new-daily", 0, "credits an uninvited node first seen here less than a day ago may use per UTC day, in place of --free-daily (0: off)")
 	flag.BoolVar(&cfg.OpenDailyHard, "open-daily-hard", false, "with --open: once --open-daily is spent, refuse uninvited nodes until 00:00 UTC rather than serve them when idle")
 	flag.StringVar(&cfg.QuotaNote, "quota-note", "", "a sentence added to quota refusals, e.g. where to get more")
+	teePolicy := flag.String("tee-policy", "", "JSON file of TEE builds to accept beside the ones this release trusts, for sealed (tee/) models served from a TEE no release lists: {\"accept\":[{\"name\",\"mrtd\",\"rtmr1\",\"rtmr2\",\"compose_hash\"}]}. Your prompts are sealed to any build in it, so add one only after reading what it runs")
 	flag.BoolVar(&cfg.E2EEOnly, "e2ee-only", false, "the upstream is an Attested Confidential Inference gateway (a TEE): announce its models as sealed (clients list them as tee/<model>), serve only chat requests sealed to it end to end, and relay its attestation reports")
 	flag.Var(&weights, "weights", "model=HASH: state which weights your server loads for a shared model, as printed by `bitllm hash-model DIR` (repeatable). Announced as your claim; clients skip a server whose claim differs from the network's record")
 	flag.BoolVar(&cfg.Audit, "audit", false, "spot-check the peers that answer you: now and then send one a canary request and have another node score the answer; a peer that keeps failing is not used for that model for 24 h (GET /audits shows the results)")
@@ -356,6 +358,18 @@ func main() {
 	// and this call does not return if it restarts into the previous binary.
 	rolledBackFrom := startCheck(cfg.DataDir, *autoUpdate)
 
+	if *teePolicy != "" {
+		b, err := os.ReadFile(*teePolicy)
+		if err == nil {
+			cfg.TEEPolicy, err = aci.ParsePolicy(b)
+		}
+		if err != nil {
+			log.Fatalf("--tee-policy %s: %v", *teePolicy, err)
+		}
+		for _, m := range cfg.TEEPolicy.Accept {
+			log.Printf("--tee-policy: also sealing to TEE build %q (compose %s)", m.Name, m.ComposeHash)
+		}
+	}
 	cfg.Upstream = strings.TrimRight(cfg.Upstream, "/")
 	cfg.GatewayKey = strings.TrimSpace(cfg.GatewayKey)
 	cfg.PeerFields = peerFields

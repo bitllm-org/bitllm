@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/bitllm-org/bitllm/internal/account"
+	"github.com/bitllm-org/bitllm/internal/aci"
 	"github.com/bitllm-org/bitllm/internal/ledger"
 	"github.com/bitllm-org/bitllm/internal/members"
 	"github.com/bitllm-org/bitllm/internal/models"
@@ -91,6 +92,7 @@ type Config struct {
 	QuotaNote        string                 // appended to the quota refusal, e.g. where to buy more
 	OpenDailyHard    bool                   // with --open: once --open-daily is spent, refuse uninvited nodes rather than serve them when idle
 	E2EEOnly         bool                   // serve only requests sealed to the upstream's TEE (ACI E2EE v2), and serve its attestation
+	TEEPolicy        aci.Policy             // TEE builds this node accepts beside the ones the release trusts (--tee-policy)
 	Roots            []string               // accounts at the top of the invite tree; none = membership off
 	Open             bool                   // serve uninvited nodes like members (any free slot, quota per node)
 	Allow            map[peer.ID]bool       // if set, serve only these peers (like members), and refuse every other peer

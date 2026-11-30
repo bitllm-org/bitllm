@@ -160,9 +160,9 @@ bitllm --upstream http://localhost:8000/v1 --concurrency 2
 bitllm                                 # 只用，不分享
 curl localhost:7778/v1/models
 curl localhost:7778/v1/chat/completions \
-  -d '{"model":"deepseek-v4.1-flash-1017","stream":true,"messages":[{"role":"user","content":"你好"}]}'
+  -d '{"model":"deepseek-v4.1-flash-1017-heretic","stream":true,"messages":[{"role":"user","content":"你好"}]}'
 curl localhost:7778/v1/chat/completions \
-  -d '{"model":"Hygaard/Inkling-2-Small-oQe-3.07bpw-MLX","stream":true,"messages":[{"role":"user","content":"你好"}]}'
+  -d '{"model":"tee/phala/deepseek-v4.1-flash-1017-uncensored","stream":true,"messages":[{"role":"user","content":"你好"}]}'
 curl localhost:7778/status             # 节点 ID、连接、账本
 curl localhost:7778/queue              # 名额、正在跑的活和等待队列
 ```
@@ -172,7 +172,7 @@ curl localhost:7778/queue              # 名额、正在跑的活和等待队列
 打开 `http://127.0.0.1:7778` 有控制台：给你的 agent 的现成配置、连接测试。网关同时说 OpenAI（`/v1/chat/completions`、`/v1/completions`）和 Anthropic（`/v1/messages`），Claude Code 直接能用：
 
 ```bash
-M=deepseek-v4.1-flash-1017
+M=deepseek-v4.1-flash-1017-heretic   # /v1/models 里的任何名字都行，包括 tee/ 开头的
 ANTHROPIC_BASE_URL=http://127.0.0.1:7778 ANTHROPIC_API_KEY=bitllm ANTHROPIC_MODEL=$M \
 ANTHROPIC_DEFAULT_OPUS_MODEL=$M ANTHROPIC_DEFAULT_SONNET_MODEL=$M ANTHROPIC_DEFAULT_HAIKU_MODEL=$M \
 CLAUDE_CODE_SUBAGENT_MODEL=$M claude
@@ -184,7 +184,14 @@ OpenAI 兼容客户端（Cline、Continue、OpenCode、Aider 等）：Base URL �
 
 加密模型两种 API 都能用：Anthropic 请求会先在你的机器上转成 chat 请求再加密，Claude Code 只需要把模型名填成 `tee/` 开头的名字。加密（E2EE v2）有一个对 agent 很重要的限制：工具定义，以及每次工具调用的名字和参数，不在加密范围内。中转节点读得到，也改得了：对写代码的 agent 来说，这包括它执行的 shell 命令和写进文件的内容。请求里带了工具时，`X-BitLLM-TEE` 响应头会以 `tools=unsealed` 结尾来说明这一点；请求里没有工具时，带着工具调用回来的回答会被拒绝。
 
-如果你自己运行一个 TEE 网关并想把它的模型提供出来，用 `--e2ee-only` 启动节点。它会在广播里声明这些模型是加密提供的，转发网关的证明，并拒绝一切没有加密的请求。客户端接受 `internal/aci/policy.go` 里列出的 TEE 版本。
+如果你自己运行一个 TEE 网关并想把它的模型提供出来，用 `--e2ee-only` 启动节点。它会在广播里声明这些模型是加密提供的，转发网关的证明，并拒绝一切没有加密的请求。
+一个节点给哪些 TEE 加密，由它自己决定。每个版本默认信任 `internal/aci/policy.go` 里列出的 TEE 版本，你可以用 `--tee-policy 文件` 再加上别的，所以一个 TEE 不需要任何人发版，信任它的人就能用：
+
+```json
+{"accept": [{"name": "our lab's gateway", "mrtd": "…", "rtmr1": "…", "rtmr2": "…", "compose_hash": "…"}]}
+```
+
+四个值是 TEE 的度量值（十六进制）。节点遇到不接受的版本时，拒绝信息和日志的末尾就是这个版本的条目，可以直接粘贴。你的提示词会加密给你列出的任何版本，所以先读过它的哈希所对应的 compose 文件，再把它加进去。
 
 你分享的模型留在你的机器上：网关用你自己的服务回答，免费。你的服务挂了时，网关返回 503。加 `--peer-fallback` 才会改用其他节点，那些节点能读到 prompt。
 

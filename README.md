@@ -241,9 +241,9 @@ Every node, sharing or not, has a gateway at `http://127.0.0.1:7778/v1`:
 bitllm                                 # use only, share nothing
 curl localhost:7778/v1/models
 curl localhost:7778/v1/chat/completions \
-  -d '{"model":"deepseek-v4.1-flash-1017","stream":true,"messages":[{"role":"user","content":"hi"}]}'
+  -d '{"model":"deepseek-v4.1-flash-1017-heretic","stream":true,"messages":[{"role":"user","content":"hi"}]}'
 curl localhost:7778/v1/chat/completions \
-  -d '{"model":"Hygaard/Inkling-2-Small-oQe-3.07bpw-MLX","stream":true,"messages":[{"role":"user","content":"hi"}]}'
+  -d '{"model":"tee/phala/deepseek-v4.1-flash-1017-uncensored","stream":true,"messages":[{"role":"user","content":"hi"}]}'
 curl localhost:7778/status             # your peer id, connections, ledger
 curl localhost:7778/queue              # slots, running jobs and the wait list
 ```
@@ -257,7 +257,7 @@ connection test. The gateway speaks both OpenAI (`/v1/chat/completions`, `/v1/co
 Anthropic (`/v1/messages`), so Claude Code works as is:
 
 ```bash
-M=deepseek-v4.1-flash-1017
+M=deepseek-v4.1-flash-1017-heretic   # any name from /v1/models, a tee/ one included
 ANTHROPIC_BASE_URL=http://127.0.0.1:7778 ANTHROPIC_API_KEY=bitllm ANTHROPIC_MODEL=$M \
 ANTHROPIC_DEFAULT_OPUS_MODEL=$M ANTHROPIC_DEFAULT_SONNET_MODEL=$M ANTHROPIC_DEFAULT_HAIKU_MODEL=$M \
 CLAUDE_CODE_SUBAGENT_MODEL=$M claude
@@ -286,7 +286,18 @@ that comes back with a tool call is refused.
 
 To serve a model from a TEE gateway you run, start your node with `--e2ee-only`. It announces its
 models as sealed, relays the gateway's attestation, and refuses any request that is not sealed.
-Clients accept the TEE builds listed in `internal/aci/policy.go`.
+
+Which TEEs a node seals to is its own decision. Every release trusts the builds listed in
+`internal/aci/policy.go`, and you can add others with `--tee-policy FILE`, so a TEE needs nobody's
+release to be usable by the people who trust it:
+
+```json
+{"accept": [{"name": "our lab's gateway", "mrtd": "…", "rtmr1": "…", "rtmr2": "…", "compose_hash": "…"}]}
+```
+
+The four values are the TEE's measurements in hex. When a node meets a build it does not accept, the
+refusal and the log line end with that build's entry, ready to paste. Your prompts are sealed to
+whatever you list, so add a build only after reading the compose file its hash stands for.
 
 A model you share stays on your machine: your gateway answers it from your own server, for free. If
 your server is down, the gateway answers 503. `--peer-fallback` opts in to using peers instead, and

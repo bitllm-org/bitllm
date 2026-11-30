@@ -145,17 +145,18 @@ func (n *Node) attest(ctx context.Context, p peer.ID, model string) (*aci.Verifi
 	if err != nil {
 		return nil, err
 	}
-	v, err := verifyReport(raw, nonce)
+	v, err := verifyReport(raw, nonce, n.cfg.TEEPolicy)
 	if err != nil {
 		return nil, &untrustedTEE{err}
 	}
 	return v, nil
 }
 
-// verifyReport checks a report; tests swap it, having no TDX hardware.
-var verifyReport = func(raw []byte, nonce string) (*aci.Verified, error) {
+// verifyReport checks a report against the builds this release trusts and the
+// ones the operator added (--tee-policy); tests swap it, having no TDX hardware.
+var verifyReport = func(raw []byte, nonce string, more aci.Policy) (*aci.Verified, error) {
 	now := time.Now()
-	v, err := aci.Verify(raw, nonce, now, aci.DefaultPolicy)
+	v, err := aci.Verify(raw, nonce, now, aci.DefaultPolicy.With(more))
 	if err != nil {
 		return nil, err
 	}

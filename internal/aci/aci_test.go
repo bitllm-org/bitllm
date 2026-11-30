@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -310,4 +311,62 @@ func TestCheckTCBUnreachable(t *testing.T) {
 	if _, err := CheckTCB([]byte(`{}`), at, downGetter{}); err == nil {
 		t.Fatal("a report with no quote passed")
 	}
+}
+
+// TestParsePolicy: a policy file is read strictly, and a build it lists is
+// accepted like one the release lists.
+func TestParsePolicy(t *testing.T) {
+	d := DefaultPolicy.Accept[0]
+	file := fmt.Sprintf(`{"accept":[{"name":"my gateway","mrtd":"0x%s","rtmr1":%q,"rtmr2":%q,"compose_hash":%q}]}`,
+		strings.ToUpper(d.MRTD), d.RTMR1, d.RTMR2, d.ComposeHash)
+	p, err := ParsePolicy([]byte(file))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Accept) != 1 || p.Accept[0].MRTD != d.MRTD || p.Accept[0].Name != "my gateway" {
+		t.Fatalf("parsed %+v", p)
+	}
+	// The recorded report is refused with no policy and accepted with the file's.
+	raw, nonce, at := loadReport(t)
+	_, err = Verify(raw, nonce, at, Policy{})
+	if err == nil || !strings.Contains(err.Error(), "--tee-policy") || !strings.Contains(err.Error(), `"compose_hash":"`+d.ComposeHash+`"`) {
+		t.Fatalf("no policy: %v", err)
+	}
+	if _, err := Verify(raw, nonce, at, Policy{}.With(p)); err != nil {
+		t.Fatalf("with the file's policy: %v", err)
+	}
+	// What Verify prints for an unknown build goes into a file as it is.
+	entry := err2entry(t, raw, nonce, at)
+	if q, err := ParsePolicy([]byte(`{"accept":[` + entry + `]}`)); err != nil || q.Accept[0] != (Measurements{MRTD: d.MRTD, RTMR1: d.RTMR1, RTMR2: d.RTMR2, ComposeHash: d.ComposeHash}) {
+		t.Fatalf("the printed entry: %v %+v", err, q)
+	}
+
+	short := strings.Replace(file, d.RTMR1, d.RTMR1[:90], 1)
+	for name, bad := range map[string]string{
+		"empty":         `{"accept":[]}`,
+		"not json":      `accept everything`,
+		"unknown field": strings.Replace(file, `"name"`, `"mrtd_mask"`, 1),
+		"short value":   short,
+		"not hex":       strings.Replace(file, d.ComposeHash, strings.Repeat("z", 64), 1),
+		"trailing text": file + `{"accept":[]}`,
+		"no compose":    strings.Replace(file, `"compose_hash"`, `"name"`, 1),
+	} {
+		if _, err := ParsePolicy([]byte(bad)); err == nil {
+			t.Errorf("accepted a policy with %s", name)
+		}
+	}
+}
+
+// err2entry is the policy entry Verify prints for a build it does not accept.
+func err2entry(t *testing.T, raw []byte, nonce string, at time.Time) string {
+	t.Helper()
+	_, err := Verify(raw, nonce, at, Policy{})
+	if err == nil {
+		t.Fatal("an empty policy accepted a build")
+	}
+	_, entry, ok := strings.Cut(err.Error(), "--tee-policy: ")
+	if !ok {
+		t.Fatalf("no entry in %v", err)
+	}
+	return entry
 }

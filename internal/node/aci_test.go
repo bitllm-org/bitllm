@@ -98,7 +98,7 @@ func teeUpstreamFor(t *testing.T, teeModel string) (*httptest.Server, *[]string)
 
 func TestSealedEndToEnd(t *testing.T) {
 	old := verifyReport
-	verifyReport = func(raw []byte, nonce string) (*aci.Verified, error) {
+	verifyReport = func(raw []byte, nonce string, _ aci.Policy) (*aci.Verified, error) {
 		var r struct{ Key, Nonce string }
 		json.Unmarshal(raw, &r)
 		if r.Nonce != nonce {
