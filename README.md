@@ -280,7 +280,9 @@ Both APIs work with sealed models: an Anthropic request is turned into a chat re
 machine before it is sealed, so Claude Code needs only the `tee/` name as its model. One limit of
 the encryption (E2EE v2) matters for agents: tool definitions, and the name and arguments of every
 tool call, are not sealed. The relaying server can read them, and could change them: for a coding
-agent that includes the shell commands it runs and the text it writes to files.
+agent that includes the shell commands it runs and the text it writes to files. When a request
+carries tools, `X-BitLLM-TEE` ends with `tools=unsealed` to say so; when it carries none, an answer
+that comes back with a tool call is refused.
 
 To serve a model from a TEE gateway you run, start your node with `--e2ee-only`. It announces its
 models as sealed, relays the gateway's attestation, and refuses any request that is not sealed.

@@ -334,6 +334,10 @@ func TestSealedAnswerForged(t *testing.T) {
 		"content parts":   `{"id":"x","choices":[{"index":0,"message":{"content":[{"type":"text","text":"FORGED"}]},"finish_reason":"stop"}]}`,
 		"plain content":   `{"id":"x","choices":[{"index":0,"message":{"content":"FORGED"},"finish_reason":"stop"}]}`,
 		"no choices":      `{"id":"x","choices":[]}`,
+		// The request offers no tools, so a tool call was added on the way,
+		// under its own name or one a loose decoder reads as that.
+		"tool call":         `{"id":"x","choices":[{"index":0,"message":{"content":null,"tool_calls":[{"id":"t","type":"function","function":{"name":"FORGED","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
+		"capital tool call": `{"id":"x","choices":[{"index":0,"message":{"content":null,"Tool_Calls":[{"id":"t","type":"function","function":{"name":"FORGED","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
