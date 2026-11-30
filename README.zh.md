@@ -180,6 +180,8 @@ CLAUDE_CODE_SUBAGENT_MODEL=$M claude
 
 OpenAI 兼容客户端（Cline、Continue、OpenCode、Aider 等）：Base URL 填 `http://127.0.0.1:7778/v1`，API key 随便填。Anthropic 请求要求服务方的上游支持 `/v1/messages`（vLLM 支持）。响应头 `X-Bitllm-Peer` 告诉你哪个节点回答的。
 
+`/v1/models` 里标着 `"privacy": "tee-e2ee"` 的模型跑在 TEE 里。你的网关自己校验 TEE 的证明，再把每个请求加密给它，所以中转节点读不到你的消息、系统提示词、工具返回的结果和模型的回答；回答的 `X-BitLLM-TEE` 响应头写明校验了什么。这类模型两种 API 都能用：Anthropic 请求会先在你的机器上转成 chat 请求再加密，Claude Code 不需要额外配置。加密（E2EE v2）有一个对 agent 很重要的限制：工具定义，以及每次工具调用的名字和参数，不在加密范围内。中转节点读得到，也改得了：对写代码的 agent 来说，这包括它执行的 shell 命令和写进文件的内容。
+
 你分享的模型留在你的机器上：网关用你自己的服务回答，免费。你的服务挂了时，网关返回 503。加 `--peer-fallback` 才会改用其他节点，那些节点能读到 prompt。
 
 服务方对来自其他节点的请求做了收窄：只收已知字段，图片只收 `data:`，每个 `/completions` 请求只有一个 prompt。如果客户端发了不常见的字段，服务方可能要用 `--peer-field` 放行。

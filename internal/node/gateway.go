@@ -300,9 +300,24 @@ func (n *Node) complete(path string) http.HandlerFunc {
 		// open the answer here. Nothing goes out in the clear.
 		var sealed *openWriter
 		var sealHdr map[string]string
+		var asMessages *messagesWriter
+		wire := path // the route the serving peer is asked for
 		if sealedFor(req.Model) {
-			if path != "/chat/completions" {
-				gatewayErr(w, path, 400, req.Model+" is end-to-end encrypted, which covers OpenAI chat completions (/v1/chat/completions) only")
+			var out http.ResponseWriter = w
+			switch path {
+			case "/chat/completions":
+			case "/messages":
+				// Only chat completions can be sealed, so an Anthropic
+				// request crosses as one and its answer is turned back here.
+				b, err := messagesToChat(body)
+				if err != nil {
+					gatewayErr(w, path, 400, err.Error())
+					return
+				}
+				asMessages = &messagesWriter{ResponseWriter: w, stream: req.Stream, model: req.Model}
+				body, wire, out = b, "/chat/completions", asMessages
+			default:
+				gatewayErr(w, path, 400, req.Model+" is end-to-end encrypted, which covers chat (/v1/chat/completions and /v1/messages) only")
 				return
 			}
 			v, err := n.teeKeyFor(r.Context(), req.Model, cands)
@@ -320,7 +335,7 @@ func (n *Node) complete(path string) http.HandlerFunc {
 				return
 			}
 			body, sealHdr = b, sess.Headers()
-			sealed = &openWriter{ResponseWriter: w, sess: sess, stream: req.Stream}
+			sealed = &openWriter{ResponseWriter: out, sess: sess, stream: req.Stream}
 			// Tell the caller what it was sealed to, so anyone can see the
 			// answer came through a TEE this client checked itself.
 			w.Header().Set("X-BitLLM-TEE", teeSummary(v))
@@ -353,7 +368,7 @@ func (n *Node) complete(path string) http.HandlerFunc {
 				if sealed != nil {
 					out = sealed
 				}
-				started, err := n.inferSealed(r.Context(), p, path, body, req.Stream, out, wait, sealHdr)
+				started, err := n.inferSealed(r.Context(), p, wire, body, req.Stream, out, wait, sealHdr)
 				if sealed != nil && sealed.err != nil {
 					// The answer did not open: it did not come from the TEE we
 					// sealed the request to.
@@ -366,6 +381,9 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					return
 				}
 				if err == nil {
+					if asMessages != nil {
+						asMessages.end()
+					}
 					n.peerMem.answered(p, req.Model, time.Now())
 					if n.audits != nil && sealed == nil {
 						n.audits.observe(p, req.Model, body)
