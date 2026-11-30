@@ -7,6 +7,7 @@ import (
 	crand "crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -144,7 +145,11 @@ func (n *Node) attest(ctx context.Context, p peer.ID, model string) (*aci.Verifi
 	if err != nil {
 		return nil, err
 	}
-	return verifyReport(raw, nonce)
+	v, err := verifyReport(raw, nonce)
+	if err != nil {
+		return nil, &untrustedTEE{err}
+	}
+	return v, nil
 }
 
 // verifyReport checks a report; tests swap it, having no TDX hardware.
@@ -182,22 +187,56 @@ func (k teeKey) fresh(now time.Time) bool {
 	return now.Before(k.v.NotAfter) && now.Sub(k.when) < teeRecheck
 }
 
+// untrustedTEE is a report that arrived and did not verify, as opposed to one
+// that could not be fetched.
+type untrustedTEE struct{ err error }
+
+func (e *untrustedTEE) Error() string { return e.err.Error() }
+func (e *untrustedTEE) Unwrap() error { return e.err }
+
 // teeKeyOf returns the verified key of the TEE behind server p, from cache or
 // from a fresh report through p. Each server is checked by itself: two servers
 // of one model name may sit in front of different TEEs, and what a server
-// announces is only its claim.
+// announces is only its claim. One report per server is fetched at a time, and
+// requests that arrive meanwhile wait for it, so a burst costs the server one
+// hardware quote. Only a report that fails to verify is held against a server;
+// one that could not be fetched is tried again by the next request.
 func (n *Node) teeKeyOf(ctx context.Context, p peer.ID, offer string) (*aci.Verified, error) {
-	now := time.Now()
-	n.aciMu.Lock()
-	k, ok := n.teeKeys[p]
-	n.aciMu.Unlock()
-	if !ok || !k.fresh(now) {
-		v, err := n.attest(ctx, p, offer)
-		if err != nil && ctx.Err() != nil {
-			return nil, err // the local client left: that says nothing about the server
-		}
-		k = teeKey{v, err, now}
+	var mine chan struct{}
+	for mine == nil {
+		now := time.Now()
 		n.aciMu.Lock()
+		if k, ok := n.teeKeys[p]; ok && k.fresh(now) {
+			if k.err == nil {
+				n.noteTEE(offer, k)
+			}
+			n.aciMu.Unlock()
+			return k.v, k.err
+		}
+		wait, busy := n.teeBusy[p]
+		if !busy {
+			if n.teeBusy == nil {
+				n.teeBusy = map[peer.ID]chan struct{}{}
+			}
+			mine = make(chan struct{})
+			n.teeBusy[p] = mine
+		}
+		n.aciMu.Unlock()
+		if busy {
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	}
+	v, err := n.attest(ctx, p, offer)
+	now := time.Now()
+	var bad *untrustedTEE
+	n.aciMu.Lock()
+	delete(n.teeBusy, p)
+	close(mine)
+	if err == nil || errors.As(err, &bad) {
 		if n.teeKeys == nil {
 			n.teeKeys = map[peer.ID]teeKey{}
 		}
@@ -208,28 +247,34 @@ func (n *Node) teeKeyOf(ctx context.Context, p peer.ID, offer string) (*aci.Veri
 				}
 			}
 		}
+		k := teeKey{v, err, now}
 		if len(n.teeKeys) < maxPeers {
 			n.teeKeys[p] = k
 		}
-		n.aciMu.Unlock()
-		if err != nil {
-			log.Printf("TEE report for %s via %s: %v", offer, p, err)
-		} else {
-			log.Printf("verified the TEE behind %s at %s: build %s, keyset %.24s…, Intel TCB %s, valid until %s", offer, p, v.RepoCommit, v.Digest, tcbOr(v.TCB), v.NotAfter.Format(time.DateOnly))
+		if err == nil {
+			n.noteTEE(offer, k)
 		}
 	}
-	if k.err != nil {
-		return nil, k.err
+	n.aciMu.Unlock()
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("TEE report for %s via %s: %v", offer, p, err)
+		}
+		return nil, err
 	}
-	n.aciMu.Lock()
+	log.Printf("verified the TEE behind %s at %s: build %s, keyset %.24s…, Intel TCB %s, valid until %s", offer, p, v.RepoCommit, v.Digest, tcbOr(v.TCB), v.NotAfter.Format(time.DateOnly))
+	return v, nil
+}
+
+// noteTEE records, for GET /status, the TEE a request for offer is sealed to.
+// The caller holds aciMu.
+func (n *Node) noteTEE(offer string, k teeKey) {
 	if n.teeLast == nil {
 		n.teeLast = map[string]teeKey{}
 	}
-	if len(n.teeLast) < protocol.MaxPeers || n.teeLast[offer].v != nil {
+	if _, known := n.teeLast[offer]; known || len(n.teeLast) < protocol.MaxPeers {
 		n.teeLast[offer] = k
 	}
-	n.aciMu.Unlock()
-	return k.v, nil
 }
 
 // teeHeader is the response header that says what an answer was sealed to.
@@ -254,7 +299,12 @@ func (n *Node) teeStatus() map[string]any {
 	n.aciMu.Lock()
 	defer n.aciMu.Unlock()
 	out := map[string]any{}
+	now := time.Now()
 	for model, k := range n.teeLast {
+		if !now.Before(k.v.NotAfter) {
+			delete(n.teeLast, model) // its key expired: nothing is sealed to it any more
+			continue
+		}
 		out[model] = map[string]any{
 			"verified":    true,
 			"checked_at":  k.when.UTC().Format(time.RFC3339),

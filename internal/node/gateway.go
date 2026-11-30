@@ -399,6 +399,19 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					gatewayErr(w, path, 502, "the answer failed its end-to-end check: "+sealed.err.Error())
 					return
 				}
+				if asMessages != nil && asMessages.bad != nil {
+					// The answer opened, but it is no chat completion we can
+					// hand on as a message. Its head is out already, so only
+					// dropping the connection tells the client.
+					log.Printf("peer %s: sealed answer: %v", p, asMessages.bad)
+					n.peerMem.failed(p, offer, time.Now())
+					if started {
+						panic(http.ErrAbortHandler)
+					}
+					w.Header().Del(teeHeader)
+					gatewayErr(w, path, 502, "the answer was not a chat completion: "+asMessages.bad.Error())
+					return
+				}
 				if err == nil {
 					if asMessages != nil {
 						asMessages.end()

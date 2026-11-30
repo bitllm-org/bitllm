@@ -179,15 +179,24 @@ var choiceFields = map[string][]string{
 }
 
 // OpenChat decrypts a chat completion, or one streamed chunk of it, in place.
-// Every non-empty content field must open: a plain one means the answer did
-// not come from the sealed path, and is refused.
+// Every content field must open: a plain one means the answer did not come
+// from the sealed path, and is refused. So is a member whose name differs from
+// a content field's only in case, or content that is not a string: a client
+// that reads names loosely (Go's decoder does) would take either for the
+// answer, and neither went through the TEE.
 func (s *Session) OpenChat(doc map[string]any) error {
+	if err := exactNames(doc, "choices"); err != nil {
+		return err
+	}
 	id, _ := doc["id"].(string)
 	choices, _ := doc["choices"].([]any)
 	for pos, c := range choices {
 		ch, ok := c.(map[string]any)
 		if !ok {
 			continue
+		}
+		if err := exactNames(ch, "message", "delta"); err != nil {
+			return err
 		}
 		idx := pos
 		if n, ok := ch["index"].(json.Number); ok {
@@ -202,17 +211,36 @@ func (s *Session) OpenChat(doc map[string]any) error {
 			if !ok {
 				continue
 			}
+			if err := exactNames(obj, fields...); err != nil {
+				return err
+			}
 			for _, f := range fields {
+				path := "choices." + strconv.Itoa(idx) + "." + part + "." + f
 				v, ok := obj[f].(string)
-				if !ok || v == "" {
+				if !ok && obj[f] != nil {
+					return fmt.Errorf("aci: %s is not sealed", path)
+				}
+				if v == "" {
 					continue
 				}
-				path := "choices." + strconv.Itoa(idx) + "." + part + "." + f
 				plain, err := s.open(id, path, v)
 				if err != nil {
 					return err
 				}
 				obj[f] = plain
+			}
+		}
+	}
+	return nil
+}
+
+// exactNames refuses an object with a member that is one of names in another
+// letter case.
+func exactNames(obj map[string]any, names ...string) error {
+	for k := range obj {
+		for _, name := range names {
+			if k != name && strings.EqualFold(k, name) {
+				return fmt.Errorf("aci: the answer has a member %q beside %q", k, name)
 			}
 		}
 	}

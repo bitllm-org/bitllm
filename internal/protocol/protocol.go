@@ -75,6 +75,12 @@ type Announce struct {
 // the announce lists it in Sealed, so no model may be announced under it.
 const SealedPrefix = "tee/"
 
+// ReservedName reports whether a model name starts with SealedPrefix in any
+// letter case. No node may announce such a name.
+func ReservedName(s string) bool {
+	return len(s) >= len(SealedPrefix) && strings.EqualFold(s[:len(SealedPrefix)], SealedPrefix)
+}
+
 // modelNameMarks are the characters a model name may use besides letters and
 // digits. They cover Hugging Face ids (org/Name-1.5), Ollama tags (name:8b) and
 // the canonical names in models.json.
@@ -108,7 +114,7 @@ func ValidAnnounce(a *Announce) bool {
 	}
 	served := map[string]bool{}
 	for _, m := range a.Models {
-		if !ValidModelName(m) || strings.HasPrefix(m, SealedPrefix) {
+		if !ValidModelName(m) || ReservedName(m) {
 			return false
 		}
 		served[m] = true

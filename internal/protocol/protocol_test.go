@@ -73,6 +73,7 @@ func TestValidAnnounce(t *testing.T) {
 		"sealed, not served": {Models: []string{"m"}, Max: 1, Sealed: []string{"other"}},
 		"more sealed":        {Models: []string{"m"}, Max: 1, Sealed: []string{"m", "m"}},
 		"reserved prefix":    {Models: []string{SealedPrefix + "m"}, Max: 1},
+		"reserved, capitals": {Models: []string{"TEE/m"}, Max: 1},
 	} {
 		if ValidAnnounce(&a) {
 			t.Fatalf("accepted %s", name)

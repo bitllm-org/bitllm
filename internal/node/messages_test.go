@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bitllm-org/bitllm/internal/aci"
 	"github.com/bitllm-org/bitllm/internal/protocol"
 )
 
@@ -31,7 +30,8 @@ const messagesRequest = `{
     {"type": "tool_result", "tool_use_id": "call_1", "content": [{"type": "text", "text": "file-body"}, {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "QUJD"}}]},
     {"type": "text", "text": "now <fix> it"}]},
   {"role": "assistant", "content": [{"type": "tool_use", "id": "call_2", "name": "Bash", "input": {"command": "ls"}}]},
-  {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_2", "content": "a.txt", "is_error": false}]}
+  {"role": "system", "content": "a note that arrives before the result"},
+  {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_2", "content": "a.txt", "is_error": false}, {"type": "text", "text": "thanks"}]}
  ],
  "tools": [
   {"name": "Read", "description": "Read a file", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}}},
@@ -96,6 +96,8 @@ func TestMessagesToChat(t *testing.T) {
 		{"user", "", "", ""}, // parts: the picture, then the text
 		{"assistant", "<nil>", "", `Bash {"command":"ls"}`},
 		{"tool", "a.txt", "call_2", ""},
+		{"system", "a note that arrives before the result", "", ""}, // after the result it would have split from its call
+		{"user", "thanks", "", ""},
 	}
 	if len(got.Messages) != len(wants) {
 		t.Fatalf("%d messages, want %d: %s", len(got.Messages), len(wants), raw)
@@ -251,6 +253,53 @@ func TestMessagesStream(t *testing.T) {
 		}
 	}
 
+	// Other servers repeat the id and name on every piece, or send no index
+	// at all: each call is still one block. Pieces of an earlier call after a
+	// later one started have nowhere to go, and the answer is refused.
+	piece := func(call string) string {
+		return `data: {"id":"r","choices":[{"index":0,"delta":{"tool_calls":[` + call + `]},"finish_reason":null}]}` + "\n\n"
+	}
+	for name, c := range map[string]struct {
+		in   string
+		want []string // arguments per tool block; nil: refused
+	}{
+		"id and name repeated": {piece(`{"index":0,"id":"a","function":{"name":"f","arguments":"{\"x\":"}}`) + piece(`{"index":0,"id":"a","function":{"name":"f","arguments":"1}"}}`), []string{`{"x":1}`}},
+		"no index":             {piece(`{"id":"a","function":{"name":"f","arguments":"{\"x\":"}}`) + piece(`{"function":{"arguments":"1}"}}`) + piece(`{"id":"b","function":{"name":"g","arguments":"{}"}}`), []string{`{"x":1}`, `{}`}},
+		"two calls in a piece": {piece(`{"index":0,"id":"a","function":{"name":"f","arguments":"{}"}},{"index":1,"id":"b","function":{"name":"g","arguments":"{}"}}`), []string{`{}`, `{}`}},
+		"interleaved":          {piece(`{"index":0,"id":"a","function":{"name":"f","arguments":"{"}}`) + piece(`{"index":1,"id":"b","function":{"name":"g","arguments":"{"}}`) + piece(`{"index":0,"function":{"arguments":"}"}}`), nil},
+	} {
+		rec := httptest.NewRecorder()
+		m := &messagesWriter{ResponseWriter: rec, stream: true, model: teeModel}
+		_, err := m.Write([]byte(c.in + "data: [DONE]\n\n"))
+		if c.want == nil {
+			if err == nil || m.bad == nil {
+				t.Fatalf("%s: accepted: %s", name, rec.Body)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		var args []string
+		starts := 0
+		for _, e := range events(t, rec.Body.String()) {
+			switch e["type"] {
+			case "content_block_start":
+				b := e["content_block"].(map[string]any)
+				if b["id"] == "" || b["name"] == "" {
+					t.Fatalf("%s: a tool block without id or name: %v", name, b)
+				}
+				starts++
+				args = append(args, "")
+			case "content_block_delta":
+				args[len(args)-1] += e["delta"].(map[string]any)["partial_json"].(string)
+			}
+		}
+		if starts != len(c.want) || fmt.Sprint(args) != fmt.Sprint(c.want) {
+			t.Fatalf("%s: %d blocks with arguments %q, want %q", name, starts, args, c.want)
+		}
+	}
+
 	// A stream that ends without [DONE] is still closed as a whole message.
 	rec := httptest.NewRecorder()
 	m := &messagesWriter{ResponseWriter: rec, stream: true, model: teeModel}
@@ -314,15 +363,7 @@ func TestChatToMessage(t *testing.T) {
 // TestSealedMessagesEndToEnd: an Anthropic request for a sealed model crosses
 // the serving peer as a sealed chat request, and comes back as a message.
 func TestSealedMessagesEndToEnd(t *testing.T) {
-	old := verifyReport
-	verifyReport = func(raw []byte, nonce string) (*aci.Verified, error) {
-		var r struct{ Key, Nonce string }
-		json.Unmarshal(raw, &r)
-		var k []byte
-		fmt.Sscanf(r.Key, "%x", &k)
-		return &aci.Verified{Key: k, NotAfter: time.Now().Add(time.Hour), RepoCommit: "abc123", TCB: "up-to-date"}, nil
-	}
-	t.Cleanup(func() { verifyReport = old })
+	fakeReports(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -53,21 +53,32 @@ func messagesToChat(raw []byte) ([]byte, error) {
 	if !ok || len(list) == 0 {
 		return nil, errors.New("messages must be a non-empty list")
 	}
+	var held []any // system turns waiting for the tool results that must come first
 	for i, m := range list {
 		msg, _ := m.(map[string]any)
 		switch role, _ := msg["role"].(string); role {
 		case "user":
-			msgs = append(msgs, userToChat(msg["content"])...)
+			results, rest := userToChat(msg["content"])
+			msgs = append(append(append(msgs, results...), held...), rest...)
+			held = nil
 		case "assistant":
-			msgs = append(msgs, assistantToChat(msg["content"]))
+			msgs = append(append(msgs, held...), assistantToChat(msg["content"]))
+			held = nil
 		case "system":
-			// Claude Code sends its environment notes as system turns
-			// inside the conversation.
-			msgs = append(msgs, map[string]any{"role": "system", "content": blocksText(msg["content"])})
+			// Claude Code sends its environment notes as system turns inside
+			// the conversation. A tool's result has to follow the turn that
+			// called it, so a note that falls between the two waits.
+			note := map[string]any{"role": "system", "content": blocksText(msg["content"])}
+			if last, _ := lastOf(msgs).(map[string]any); last["tool_calls"] != nil {
+				held = append(held, note)
+			} else {
+				msgs = append(msgs, note)
+			}
 		default:
 			return nil, fmt.Errorf("messages.%d: role must be user, assistant or system", i)
 		}
 	}
+	msgs = append(msgs, held...)
 	out["messages"] = msgs
 
 	var tools []any
@@ -106,14 +117,21 @@ func messagesToChat(raw []byte) ([]byte, error) {
 	return compactJSON(out)
 }
 
+func lastOf(list []any) any {
+	if len(list) == 0 {
+		return nil
+	}
+	return list[len(list)-1]
+}
+
 // userToChat turns the content of a user turn into chat messages: one "tool"
 // message per tool result, which must come straight after the assistant turn
-// that asked for them, then the rest as one user message.
-func userToChat(content any) []any {
+// that asked for them, and the rest as one user message.
+func userToChat(content any) (results, rest []any) {
 	blocks, ok := content.([]any)
 	if !ok {
 		s, _ := content.(string)
-		return []any{map[string]any{"role": "user", "content": s}}
+		return nil, []any{map[string]any{"role": "user", "content": s}}
 	}
 	var out, parts []any
 	for _, b := range blocks {
@@ -145,11 +163,11 @@ func userToChat(content any) []any {
 	}
 	if len(parts) == 0 {
 		if len(out) == 0 {
-			out = append(out, map[string]any{"role": "user", "content": ""})
+			return nil, []any{map[string]any{"role": "user", "content": ""}}
 		}
-		return out
+		return out, nil
 	}
-	return append(out, map[string]any{"role": "user", "content": joinParts(parts)})
+	return out, []any{map[string]any{"role": "user", "content": joinParts(parts)}}
 }
 
 // assistantToChat turns the content of an assistant turn into one chat
@@ -367,15 +385,23 @@ type messagesWriter struct {
 	model  string
 
 	buf     []byte
-	started bool   // message_start went out
-	ended   bool   // message_stop went out
-	open    string // kind of the content block being written: "", thinking, text or tool
-	index   int    // its index; the next block gets index+1
-	tool    int    // chat index of the tool call the open block carries
-	tools   bool   // the answer called a tool
+	started bool        // message_start went out
+	ended   bool        // message_stop went out
+	open    string      // kind of the content block being written: "", thinking, text or tool
+	index   int         // its index; the next block gets index+1
+	tool    int         // key of the tool call the open block carries
+	toolID  string      // and its id
+	called  map[int]int // tool call key -> the index of its block
 	finish  string
 	usage   *chatUsage
-	werr    error
+	werr    error // a write failed, or the answer was bad: nothing more is written
+	bad     error // the answer cannot be given as a message; the gateway drops the connection
+}
+
+// refuse stops an answer that cannot be turned into a message.
+func (m *messagesWriter) refuse(err error) error {
+	m.bad, m.werr = err, err
+	return err
 }
 
 func (m *messagesWriter) Write(b []byte) (int, error) {
@@ -385,8 +411,7 @@ func (m *messagesWriter) Write(b []byte) (int, error) {
 	if !m.stream {
 		out, err := chatToMessage(b, m.model)
 		if err != nil {
-			m.werr = err
-			return 0, err
+			return 0, m.refuse(err)
 		}
 		if _, err := m.ResponseWriter.Write(out); err != nil {
 			m.werr = err
@@ -480,16 +505,31 @@ func (m *messagesWriter) line(line []byte) {
 			m.delta(map[string]any{"type": "text_delta", "text": s})
 		}
 		for _, call := range d.ToolCalls {
-			idx := m.tool
-			if call.Index != nil {
-				idx = *call.Index
+			// A call is told from the last one by its index, or by a new id
+			// from a server that sends no index. Its first piece opens a
+			// block; later ones add arguments, whatever else they repeat.
+			key := m.tool
+			switch id := str(call.ID); {
+			case call.Index != nil:
+				key = *call.Index
+			case id != "" && id != m.toolID || m.called == nil:
+				key = -1 - len(m.called)
 			}
-			// A new call starts with its id or name; later pieces carry
-			// arguments only.
-			if m.open != "tool" || idx != m.tool || str(call.ID) != "" && str(call.Function.Name) != "" {
+			at, known := m.called[key]
+			switch {
+			case !known:
+				if m.called == nil {
+					m.called = map[int]int{}
+				}
 				m.close()
-				m.tool, m.tools = idx, true
+				m.tool, m.toolID = key, str(call.ID)
 				m.block("tool", map[string]any{"type": "tool_use", "id": str(call.ID), "name": str(call.Function.Name), "input": map[string]any{}})
+				m.called[key] = m.index
+			case m.open != "tool" || at != m.index:
+				// A block is closed once another starts, so a late piece
+				// has nowhere to go. Better no answer than a wrong call.
+				m.refuse(errors.New("the answer's tool calls came in pieces out of order"))
+				return
 			}
 			if s := str(call.Function.Arguments); s != "" {
 				m.delta(map[string]any{"type": "input_json_delta", "partial_json": s})
@@ -539,7 +579,7 @@ func (m *messagesWriter) close() {
 func (m *messagesWriter) stop() {
 	m.close()
 	m.ended = true
-	m.event("message_delta", map[string]any{"delta": map[string]any{"stop_reason": stopReason(m.finish, m.tools), "stop_sequence": nil},
+	m.event("message_delta", map[string]any{"delta": map[string]any{"stop_reason": stopReason(m.finish, len(m.called) > 0), "stop_sequence": nil},
 		"usage": messagesUsage(m.usage)})
 	m.event("message_stop", map[string]any{})
 }

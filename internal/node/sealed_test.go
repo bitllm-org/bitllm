@@ -151,25 +151,54 @@ func TestSealedByProvider(t *testing.T) {
 	boot := testNode(t, ctx, Config{})
 	bs := boot.Addrs()[:1]
 	models := map[string]string{labModel: labModel}
-	testNode(t, ctx, Config{Bootstrap: bs, Upstream: up1.URL + "/v1", E2EEOnly: true, Models: models, Open: true})
-	testNode(t, ctx, Config{Bootstrap: bs, Upstream: up2.URL + "/v1", E2EEOnly: true, Models: models, Open: true})
+	tee1 := testNode(t, ctx, Config{Bootstrap: bs, Upstream: up1.URL + "/v1", E2EEOnly: true, Models: models, Open: true})
+	tee2 := testNode(t, ctx, Config{Bootstrap: bs, Upstream: up2.URL + "/v1", E2EEOnly: true, Models: models, Open: true})
 	testNode(t, ctx, Config{Bootstrap: bs, Upstream: plainUp.URL + "/v1", Models: models, Open: true})
 	client := testNode(t, ctx, Config{Bootstrap: bs})
 	sees(t, client, protocol.SealedPrefix+labModel, 2)
 	sees(t, client, labModel, 1)
 
+	offer := protocol.SealedPrefix + labModel
 	for i := range 8 {
+		// Send the first half to one server and the rest to the other: a peer
+		// that just failed goes last. Each answer opens only with the key of
+		// the TEE that sealed it, so a key kept per model name would fail here.
+		first, second := tee1, tee2
+		if i >= 4 {
+			first, second = tee2, tee1
+		}
+		client.peerMem.answered(first.host.ID(), offer, time.Now())
+		client.peerMem.answered(second.host.ID(), offer, time.Now())
+		client.peerMem.failed(second.host.ID(), offer, time.Now())
 		stream := i%2 == 1
-		w := gwPost(client, "/v1/chat/completions", fmt.Sprintf(`{"model":%q,"stream":%v,"messages":[{"role":"user","content":"secret-%d"}]}`, protocol.SealedPrefix+labModel, stream, i))
+		w := gwPost(client, "/v1/chat/completions", fmt.Sprintf(`{"model":%q,"stream":%v,"messages":[{"role":"user","content":"secret-%d"}]}`, offer, stream, i))
 		if w.Code != 200 || !strings.HasPrefix(w.Header().Get(teeHeader), "verified;") {
 			t.Fatalf("sealed request %d: %d %s (%s)", i, w.Code, w.Body, w.Header().Get(teeHeader))
 		}
-		if !stream && !strings.Contains(w.Body.String(), fmt.Sprintf("you said: secret-%d", i)) {
+		if w.Header().Get("X-Bitllm-Peer") != first.host.ID().String() {
+			t.Fatalf("sealed request %d was answered by %s, want %s", i, w.Header().Get("X-Bitllm-Peer"), first.host.ID())
+		}
+		out := w.Body.String()
+		if stream {
+			var text strings.Builder
+			for _, l := range strings.Split(out, "\n") {
+				var c struct {
+					Choices []struct {
+						Delta struct{ Content string }
+					}
+				}
+				if json.Unmarshal([]byte(strings.TrimPrefix(l, "data: ")), &c) == nil && len(c.Choices) > 0 {
+					text.WriteString(c.Choices[0].Delta.Content)
+				}
+			}
+			out = text.String()
+		}
+		if !strings.Contains(out, fmt.Sprintf("you said: secret-%d", i)) {
 			t.Fatalf("sealed request %d: %s", i, w.Body)
 		}
 	}
-	if got := len(*seen1) + len(*seen2); got != 8 {
-		t.Fatalf("the TEE servers got %d requests, want 8", got)
+	if len(*seen1) != 4 || len(*seen2) != 4 {
+		t.Fatalf("the TEE servers got %d and %d requests, want 4 each", len(*seen1), len(*seen2))
 	}
 	for _, b := range append(*seen1, *seen2...) {
 		if strings.Contains(b, "secret") || strings.Contains(b, protocol.SealedPrefix) {
@@ -188,7 +217,7 @@ func TestSealedByProvider(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "plain answer") || w.Header().Get(teeHeader) != "" || plainSeen.Load() != 1 {
 		t.Fatalf("plain request: %d %s (%s)", w.Code, w.Body, w.Header().Get(teeHeader))
 	}
-	if got := len(*seen1) + len(*seen2); got != 8 {
+	if len(*seen1)+len(*seen2) != 8 {
 		t.Fatal("a plain request reached a TEE server")
 	}
 
@@ -227,19 +256,147 @@ func TestSealedClaimIsChecked(t *testing.T) {
 	if w.Code != 502 || !strings.Contains(w.Body.String(), "could not verify the TEE") || w.Header().Get(teeHeader) != "" {
 		t.Fatalf("unverified server: %d %s (%s)", w.Code, w.Body, w.Header().Get(teeHeader))
 	}
-	// A report that does not verify is as good as none.
+	// A server with no report is not held to be untrusted: the next request asks again.
+	client.aciMu.Lock()
+	_, cached := client.teeKeys[liar.ID()]
+	client.aciMu.Unlock()
+	if cached {
+		t.Fatal("a report that could not be fetched was remembered as a verdict")
+	}
+	// A report that does not verify is as good as none: here, one made for
+	// another nonce, as a replayed report would be.
+	fakeReports(t)
+	var reports atomic.Int32
 	liar.SetStreamHandler(p2pproto.ID(protocol.ACIProto), func(s network.Stream) {
 		defer s.Close()
-		s.Write([]byte("{\"status\":200}\n{\"key\":\"00\"}"))
+		reports.Add(1)
+		fmt.Fprintf(s, "{\"status\":200}\n{\"key\":%q,\"nonce\":%q}", strings.Repeat("ab", 32), strings.Repeat("0", 64))
 	})
-	client.aciMu.Lock()
-	client.teeKeys = nil // past the wait after a failed report
-	client.aciMu.Unlock()
 	w = gwPost(client, "/v1/messages", fmt.Sprintf(`{"model":%q,"max_tokens":8,"messages":[{"role":"user","content":"secret"}]}`, protocol.SealedPrefix+labModel))
 	if w.Code != 502 || !strings.Contains(w.Body.String(), "could not verify the TEE") {
 		t.Fatalf("bad report: %d %s", w.Code, w.Body)
 	}
+	// That verdict is remembered for a while: the next request does not fetch another report.
+	w = gwPost(client, "/v1/chat/completions", fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"secret"}]}`, protocol.SealedPrefix+labModel))
+	if w.Code != 502 || reports.Load() != 1 {
+		t.Fatalf("after a failed report: %d, %d reports fetched", w.Code, reports.Load())
+	}
 	if got.Load() != 0 {
 		t.Fatal("a request was sent to a server whose TEE did not verify")
+	}
+}
+
+// hostileTEE stands in for a relay in front of a real TEE that answers every
+// chat request with body, whatever was asked. It counts the reports it serves.
+func hostileTEE(t *testing.T, body string) (*httptest.Server, *atomic.Int32) {
+	var reports atomic.Int32
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			fmt.Fprintf(w, `{"data":[{"id":%q}]}`, labModel)
+		case "/v1/aci/attestation":
+			reports.Add(1)
+			json.NewEncoder(w).Encode(map[string]string{"key": strings.Repeat("ab", 32), "nonce": r.URL.Query().Get("nonce")})
+		default:
+			io.Copy(io.Discard, r.Body)
+			fmt.Fprint(w, body)
+		}
+	})), &reports
+}
+
+// aborted reports whether the gateway dropped the connection on this request,
+// which is how it refuses an answer whose head is already out.
+func aborted(n *Node, path, body string) (dropped bool, w *httptest.ResponseRecorder) {
+	w = httptest.NewRecorder()
+	defer func() {
+		if r := recover(); r != nil {
+			if r != http.ErrAbortHandler {
+				panic(r)
+			}
+			dropped = true
+		}
+	}()
+	n.Gateway().ServeHTTP(w, gwReq("POST", path, strings.NewReader(body)))
+	return false, w
+}
+
+// TestSealedAnswerForged: a relay cannot pass off text of its own as the TEE's
+// answer by naming the content members in another letter case, which a loose
+// decoder would read as the answer and the opening step would skip. Nor does
+// an answer that is no chat completion reach an Anthropic client as an empty
+// success.
+func TestSealedAnswerForged(t *testing.T) {
+	fakeReports(t)
+	for name, body := range map[string]string{
+		"capital members": `{"id":"x","choices":[{"index":0,"Message":{"Content":"FORGED"},"finish_reason":"stop"}]}`,
+		"capital content": `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","Content":"FORGED"},"finish_reason":"stop"}]}`,
+		"capital choices": `{"id":"x","Choices":[{"index":0,"message":{"content":"FORGED"},"finish_reason":"stop"}]}`,
+		"content parts":   `{"id":"x","choices":[{"index":0,"message":{"content":[{"type":"text","text":"FORGED"}]},"finish_reason":"stop"}]}`,
+		"plain content":   `{"id":"x","choices":[{"index":0,"message":{"content":"FORGED"},"finish_reason":"stop"}]}`,
+		"no choices":      `{"id":"x","choices":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			up, _ := hostileTEE(t, body)
+			defer up.Close()
+			boot := testNode(t, ctx, Config{})
+			bs := boot.Addrs()[:1]
+			testNode(t, ctx, Config{Bootstrap: bs, Upstream: up.URL + "/v1", E2EEOnly: true, Models: map[string]string{labModel: labModel}, Open: true})
+			client := testNode(t, ctx, Config{Bootstrap: bs})
+			sees(t, client, protocol.SealedPrefix+labModel, 1)
+			for _, path := range []string{"/v1/messages", "/v1/chat/completions"} {
+				dropped, w := aborted(client, path, fmt.Sprintf(`{"model":%q,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`, protocol.SealedPrefix+labModel))
+				if strings.Contains(w.Body.String(), "FORGED") {
+					t.Fatalf("%s: the forged text reached the client: %s", path, w.Body)
+				}
+				// A chat client gets "no choices" as it is: there is no text in it to forge.
+				if name == "no choices" && path == "/v1/chat/completions" {
+					continue
+				}
+				if !dropped && w.Code == 200 {
+					t.Fatalf("%s: answered %d %q, want the request refused", path, w.Code, w.Body)
+				}
+			}
+		})
+	}
+}
+
+// TestSealedBurst: many first requests at once fetch one report through the
+// server, not one each, and all of them are answered.
+func TestSealedBurst(t *testing.T) {
+	fakeReports(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	up, _ := teeUpstreamFor(t, labModel)
+	defer up.Close()
+	var reports atomic.Int32
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/aci/attestation" {
+			reports.Add(1)
+			time.Sleep(300 * time.Millisecond) // a hardware quote takes a while
+		}
+		up.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	boot := testNode(t, ctx, Config{})
+	bs := boot.Addrs()[:1]
+	testNode(t, ctx, Config{Bootstrap: bs, Upstream: front.URL + "/v1", E2EEOnly: true, Models: map[string]string{labModel: labModel}, Open: true, OpenSlots: 12, Concurrency: 12})
+	client := testNode(t, ctx, Config{Bootstrap: bs})
+	sees(t, client, protocol.SealedPrefix+labModel, 1)
+
+	codes := make(chan int, 12)
+	for i := range 12 {
+		go func() {
+			codes <- gwPost(client, "/v1/messages", fmt.Sprintf(`{"model":%q,"max_tokens":16,"messages":[{"role":"user","content":"q%d"}]}`, protocol.SealedPrefix+labModel, i)).Code
+		}()
+	}
+	for range 12 {
+		if c := <-codes; c != 200 {
+			t.Fatalf("a request in the burst got %d", c)
+		}
+	}
+	if reports.Load() != 1 {
+		t.Fatalf("%d reports fetched for one burst, want 1", reports.Load())
 	}
 }
