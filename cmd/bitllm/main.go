@@ -330,7 +330,7 @@ func main() {
 	flag.Int64Var(&cfg.NewDaily, "new-daily", 0, "credits an uninvited node first seen here less than a day ago may use per UTC day, in place of --free-daily (0: off)")
 	flag.BoolVar(&cfg.OpenDailyHard, "open-daily-hard", false, "with --open: once --open-daily is spent, refuse uninvited nodes until 00:00 UTC rather than serve them when idle")
 	flag.StringVar(&cfg.QuotaNote, "quota-note", "", "a sentence added to quota refusals, e.g. where to get more")
-	flag.BoolVar(&cfg.E2EEOnly, "e2ee-only", false, "the upstream is an Attested Confidential Inference gateway (a TEE): serve only chat requests sealed to it end to end, and relay its attestation reports")
+	flag.BoolVar(&cfg.E2EEOnly, "e2ee-only", false, "the upstream is an Attested Confidential Inference gateway (a TEE): announce its models as sealed (clients list them as tee/<model>), serve only chat requests sealed to it end to end, and relay its attestation reports")
 	flag.Var(&weights, "weights", "model=HASH: state which weights your server loads for a shared model, as printed by `bitllm hash-model DIR` (repeatable). Announced as your claim; clients skip a server whose claim differs from the network's record")
 	flag.BoolVar(&cfg.Audit, "audit", false, "spot-check the peers that answer you: now and then send one a canary request and have another node score the answer; a peer that keeps failing is not used for that model for 24 h (GET /audits shows the results)")
 	flag.IntVar(&cfg.AuditEvery, "audit-every", 50, "with --audit: real requests to a peer between its spot checks (each peer is also checked on first use)")

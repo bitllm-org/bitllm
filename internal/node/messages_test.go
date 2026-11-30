@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/bitllm-org/bitllm/internal/aci"
+	"github.com/bitllm-org/bitllm/internal/protocol"
 )
 
 // A Claude Code shaped request: system blocks, a tool call and its result
@@ -332,7 +333,7 @@ func TestSealedMessagesEndToEnd(t *testing.T) {
 	testNode(t, ctx, Config{Bootstrap: bs, Upstream: up.URL + "/v1", E2EEOnly: true, Models: map[string]string{teeModel: teeModel}})
 	client := testNode(t, ctx, Config{Bootstrap: bs})
 	deadline := time.Now().Add(20 * time.Second)
-	for len(client.candidates(teeModel)) == 0 {
+	for len(client.candidates(protocol.SealedPrefix+teeModel)) == 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("client never discovered the server's model")
 		}

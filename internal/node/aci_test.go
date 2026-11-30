@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bitllm-org/bitllm/internal/aci"
+	"github.com/bitllm-org/bitllm/internal/protocol"
 )
 
 const teeModel = "phala/deepseek-v4.1-flash-1017-uncensored"
@@ -22,7 +23,10 @@ const teeModel = "phala/deepseek-v4.1-flash-1017-uncensored"
 // teeUpstream stands in for a TEE gateway: it serves a "report" carrying its
 // E2EE key, opens sealed requests and seals its answers. seen collects every
 // request body it got, to show what the relaying server could read.
-func teeUpstream(t *testing.T) (*httptest.Server, *[]string) {
+func teeUpstream(t *testing.T) (*httptest.Server, *[]string) { return teeUpstreamFor(t, teeModel) }
+
+// teeUpstreamFor is teeUpstream for any model name, with a key of its own.
+func teeUpstreamFor(t *testing.T, teeModel string) (*httptest.Server, *[]string) {
 	key, _ := ecdh.X25519().GenerateKey(rand.Reader)
 	sv := aci.Service{Key: key}
 	var mu sync.Mutex
@@ -110,7 +114,7 @@ func TestSealedEndToEnd(t *testing.T) {
 		Models: map[string]string{teeModel: teeModel}})
 	client := testNode(t, ctx, Config{Bootstrap: bs})
 	deadline := time.Now().Add(20 * time.Second)
-	for len(client.candidates(teeModel)) == 0 {
+	for len(client.candidates(protocol.SealedPrefix+teeModel)) == 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("client never discovered the server's model")
 		}
@@ -145,7 +149,7 @@ func TestSealedEndToEnd(t *testing.T) {
 		}
 	}
 	// GET /status shows the TEE this client verified.
-	if tee, _ := client.teeStatus()[teeModel].(map[string]any); tee == nil || tee["build"] != "abc123" {
+	if tee, _ := client.teeStatus()[protocol.SealedPrefix+teeModel].(map[string]any); tee == nil || tee["build"] != "abc123" {
 		t.Fatalf("status tee: %v", client.teeStatus())
 	}
 	// What crossed the relaying server was sealed.

@@ -215,14 +215,14 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 	for m := range nodes {
 		// Announces are checked when they arrive; this keeps the list clean
 		// whatever reached the table.
-		if protocol.ValidModelName(m) {
+		if protocol.ValidModelName(strings.TrimPrefix(m, protocol.SealedPrefix)) {
 			names = append(names, m)
 		}
 	}
 	sort.Strings(names)
 	data := []map[string]any{}
 	for _, m := range names {
-		_, canonical := models.Manifest[m]
+		_, canonical := models.Manifest[strings.TrimPrefix(m, protocol.SealedPrefix)]
 		data = append(data, map[string]any{"id": m, "object": "model", "owned_by": "bitllm", "nodes": nodes[m], "canonical": canonical, "privacy": privacyOf(m)})
 	}
 	json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
@@ -282,28 +282,32 @@ func (n *Node) complete(path string) http.HandlerFunc {
 			return
 		}
 
-		cands := n.candidates(req.Model)
+		// A name that starts with tee/ asks for a model sealed to a TEE. Its
+		// servers are a separate set from the plain servers of the same name:
+		// the request goes to none of those, and never in the clear.
+		offer, wireModel, tee := sealedModel(req.Model)
+		cands := n.candidates(offer)
 		if len(cands) == 0 && time.Since(n.started) < startupWindow {
-			cands = n.awaitCandidates(r.Context(), req.Model)
+			cands = n.awaitCandidates(r.Context(), offer)
 		}
 		if len(cands) == 0 {
 			// Gossip may not have reached us yet. Ask the DHT for providers
 			// of this model, which is what a node that just started sees.
-			n.findModelPeers(r.Context(), req.Model)
-			cands = n.candidates(req.Model)
+			n.findModelPeers(r.Context(), wireModel)
+			cands = n.candidates(offer)
 		}
 		if len(cands) == 0 {
-			gatewayErr(w, path, 503, "no peer serves model "+req.Model+"; see GET /v1/models")
+			msg := "no peer serves model " + req.Model + "; see GET /v1/models"
+			if !tee && len(n.candidates(protocol.SealedPrefix+req.Model)) > 0 {
+				msg = req.Model + " is served only sealed to a TEE: ask for " + protocol.SealedPrefix + req.Model
+			}
+			gatewayErr(w, path, 503, msg)
 			return
 		}
-		// A model behind a TEE: seal the prompt to the TEE we verified, and
-		// open the answer here. Nothing goes out in the clear.
-		var sealed *openWriter
-		var sealHdr map[string]string
 		var asMessages *messagesWriter
-		wire := path // the route the serving peer is asked for
-		if sealedFor(req.Model) {
-			var out http.ResponseWriter = w
+		wire := path                       // the route the serving peer is asked for
+		var opened http.ResponseWriter = w // where an opened answer goes
+		if tee {
 			switch path {
 			case "/chat/completions":
 			case "/messages":
@@ -315,30 +319,11 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					return
 				}
 				asMessages = &messagesWriter{ResponseWriter: w, stream: req.Stream, model: req.Model}
-				body, wire, out = b, "/chat/completions", asMessages
+				body, wire, opened = b, "/chat/completions", asMessages
 			default:
 				gatewayErr(w, path, 400, req.Model+" is end-to-end encrypted, which covers chat (/v1/chat/completions and /v1/messages) only")
 				return
 			}
-			v, err := n.teeKeyFor(r.Context(), req.Model, cands)
-			if err != nil {
-				gatewayErr(w, path, 502, teeErr(err))
-				return
-			}
-			b, sess, err := sealRequest(v, req.Model, body)
-			if err != nil {
-				gatewayErr(w, path, 400, "could not encrypt this request: "+err.Error())
-				return
-			}
-			if len(b) > maxGatewayBody {
-				gatewayErr(w, path, 413, msgTooLarge)
-				return
-			}
-			body, sealHdr = b, sess.Headers()
-			sealed = &openWriter{ResponseWriter: out, sess: sess, stream: req.Stream}
-			// Tell the caller what it was sealed to, so anyone can see the
-			// answer came through a TEE this client checked itself.
-			w.Header().Set("X-BitLLM-TEE", teeSummary(v))
 		}
 		// Try the best few peers. A peer that has no free slot keeps the
 		// request in its own queue for as long as we allow, so this loop only
@@ -365,18 +350,52 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					wait = min(remaining, peerWait)
 				}
 				var out http.ResponseWriter = w
-				if sealed != nil {
-					out = sealed
+				send := body
+				var sealed *openWriter
+				var sealHdr map[string]string
+				if tee {
+					// Seal to the TEE behind this server, which we check
+					// ourselves: its announce is only a claim. Each try is
+					// sealed anew, as a sealed request is good for one use.
+					v, err := n.teeKeyOf(r.Context(), p, offer)
+					if r.Context().Err() != nil {
+						return
+					}
+					if err != nil {
+						n.peerMem.failed(p, offer, time.Now())
+						tried++
+						busy = false
+						last = &peerError{502, teeErr(err)}
+						if next := time.Now().Add(peerWait); next.After(deadline) {
+							deadline = next
+						}
+						continue
+					}
+					b, sess, err := sealRequest(v, wireModel, body)
+					if err != nil {
+						gatewayErr(w, path, 400, "could not encrypt this request: "+err.Error())
+						return
+					}
+					if len(b) > maxGatewayBody {
+						gatewayErr(w, path, 413, msgTooLarge)
+						return
+					}
+					sealed = &openWriter{ResponseWriter: opened, sess: sess, stream: req.Stream}
+					send, sealHdr, out = b, sess.Headers(), sealed
+					// Tell the caller what it was sealed to, so anyone can see
+					// the answer came through a TEE this client checked itself.
+					w.Header().Set(teeHeader, teeSummary(v))
 				}
-				started, err := n.inferSealed(r.Context(), p, wire, body, req.Stream, out, wait, sealHdr)
+				started, err := n.inferSealed(r.Context(), p, wire, send, req.Stream, out, wait, sealHdr)
 				if sealed != nil && sealed.err != nil {
 					// The answer did not open: it did not come from the TEE we
 					// sealed the request to.
 					log.Printf("peer %s: sealed answer: %v", p, sealed.err)
-					n.peerMem.failed(p, req.Model, time.Now())
+					n.peerMem.failed(p, offer, time.Now())
 					if started {
 						panic(http.ErrAbortHandler)
 					}
+					w.Header().Del(teeHeader)
 					gatewayErr(w, path, 502, "the answer failed its end-to-end check: "+sealed.err.Error())
 					return
 				}
@@ -384,8 +403,8 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					if asMessages != nil {
 						asMessages.end()
 					}
-					n.peerMem.answered(p, req.Model, time.Now())
-					if n.audits != nil && sealed == nil {
+					n.peerMem.answered(p, offer, time.Now())
+					if n.audits != nil && !tee {
 						n.audits.observe(p, req.Model, body)
 					}
 					return
@@ -400,20 +419,20 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					// Part of an answer went out as a 200. Only dropping the
 					// connection tells the client that it did not end.
 					log.Printf("peer %s broke mid-response: %s", p, cleanPeerText(err.Error(), maxPeerText))
-					n.peerMem.failed(p, req.Model, time.Now())
+					n.peerMem.failed(p, offer, time.Now())
 					panic(http.ErrAbortHandler)
 				}
 				var pe *peerError
 				if errors.As(err, &pe) && notAllowed(pe.status, pe.msg) {
 					// Skip it, here and in the retries; another server may answer.
 					refused[p], denied = true, err
-					n.peerMem.failed(p, req.Model, time.Now())
+					n.peerMem.failed(p, offer, time.Now())
 					continue
 				}
 				tried++
 				if !errors.As(err, &pe) || !isBusy(pe.status, pe.msg) {
 					log.Printf("peer %s: %s", p, cleanPeerText(err.Error(), maxPeerText))
-					n.peerMem.failed(p, req.Model, time.Now())
+					n.peerMem.failed(p, offer, time.Now())
 					busy = false
 					// The time spent on a failure is no reason to skip the next
 					// peer: this round is bounded by its three tries.
@@ -431,11 +450,12 @@ func (n *Node) complete(path string) http.HandlerFunc {
 			// Everything we asked refused at once. Wait a little, then look
 			// at the freshest announces rather than the same stale list.
 			time.Sleep(busyBackoff)
-			if c := n.candidates(req.Model); len(c) > 0 {
+			if c := n.candidates(offer); len(c) > 0 {
 				cands = c
 			}
 			cands = askedLast(cands, saidBusy)
 		}
+		w.Header().Del(teeHeader) // nothing was answered, so nothing was sealed to it
 		if last == nil {
 			last = denied // every server for this model serves only its own allow list
 		}

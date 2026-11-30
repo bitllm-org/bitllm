@@ -64,7 +64,16 @@ type Announce struct {
 	Q int `json:"q,omitempty"` // requests waiting for a slot right now
 	// Added in v0.4.5:
 	Relay bool `json:"relay,omitempty"` // publicly reachable and running the relay service; a relay may announce no models (from v0.5.0)
+	// Added in v0.7:
+	Sealed []string `json:"sealed,omitempty"` // models this node serves only sealed to a TEE (--e2ee-only). It is a claim: a client checks the TEE's attestation itself before it seals anything
 }
+
+// SealedPrefix names, on a node's own gateway, a model that peers serve only
+// sealed to a TEE: a client asks for tee/<model>, and its gateway then sends
+// the request to no server it has not verified, and never in the clear. The
+// prefix is local to each node. On the wire a model keeps its plain name and
+// the announce lists it in Sealed, so no model may be announced under it.
+const SealedPrefix = "tee/"
 
 // modelNameMarks are the characters a model name may use besides letters and
 // digits. They cover Hugging Face ids (org/Name-1.5), Ollama tags (name:8b) and
@@ -89,8 +98,8 @@ func ValidModelName(s string) bool {
 }
 
 // ValidAnnounce reports whether a is a well formed announce we would store.
-// Audit entries and weights keys must be announced models, so they pass the
-// same name check. An announce with no models is valid only from a relay.
+// Audit and sealed entries and weights keys must be announced models, so they
+// pass the same name check. An announce with no models is valid only from a relay.
 func ValidAnnounce(a *Announce) bool {
 	if (len(a.Models) == 0 && !a.Relay) || len(a.Models) > MaxAnnounceModels ||
 		a.Free < 0 || a.Max < 1 || a.Free > a.Max || a.Max > MaxAnnounceSlots || len(a.Version) > 64 ||
@@ -99,13 +108,18 @@ func ValidAnnounce(a *Announce) bool {
 	}
 	served := map[string]bool{}
 	for _, m := range a.Models {
-		if !ValidModelName(m) {
+		if !ValidModelName(m) || strings.HasPrefix(m, SealedPrefix) {
 			return false
 		}
 		served[m] = true
 	}
-	if len(a.Audit) > len(a.Models) || len(a.Weights) > len(a.Models) {
+	if len(a.Audit) > len(a.Models) || len(a.Weights) > len(a.Models) || len(a.Sealed) > len(a.Models) {
 		return false
+	}
+	for _, m := range a.Sealed {
+		if !served[m] {
+			return false
+		}
 	}
 	for _, m := range a.Audit {
 		if !served[m] {

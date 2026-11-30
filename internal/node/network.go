@@ -21,7 +21,7 @@ func (n *Node) networkSnapshot() netmap.View {
 		anns = append(anns, a)
 	}
 	if own := n.ownAnnounce(); own != nil {
-		anns = append(anns, *own)
+		anns = append(anns, offered(*own))
 	}
 	return netmap.Aggregate(anns, time.Now().UTC())
 }

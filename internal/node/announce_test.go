@@ -134,8 +134,9 @@ func TestListModelsCanonical(t *testing.T) {
 	if got["deepseek-v4.1-flash-1017"]["canonical"] != true || got["my-lab/private"]["canonical"] != false {
 		t.Fatalf("canonical flags wrong: %v", got)
 	}
-	// Only a model sealed to a verified TEE claims more than operator trust.
-	if got["phala/deepseek-v4.1-flash-1017-uncensored"]["privacy"] != "tee-e2ee" || got["my-lab/private"]["privacy"] != "operator-trusted" {
+	// Only a model sealed to a verified TEE claims more than operator trust,
+	// and it is listed under the name that asks for sealing.
+	if got["tee/phala/deepseek-v4.1-flash-1017-uncensored"]["privacy"] != "tee-e2ee" || got["my-lab/private"]["privacy"] != "operator-trusted" {
 		t.Fatalf("privacy tiers wrong: %v", got)
 	}
 	m := got["my-lab/private"]

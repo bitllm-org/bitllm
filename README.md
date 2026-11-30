@@ -267,14 +267,24 @@ OpenAI clients (Cline, Continue, OpenCode, Aider...): base URL `http://127.0.0.1
 Anthropic requests need the serving peer's upstream to support `/v1/messages` (vLLM does).
 The response header `X-Bitllm-Peer` says which peer answered.
 
-A model listed with `"privacy": "tee-e2ee"` in `/v1/models` runs inside a TEE. Your gateway checks
-the TEE's attestation itself and seals each request to it, so the peer that relays the request
-cannot read your messages, the system prompt, tool results or the answer; `X-BitLLM-TEE` on the
-answer says what was verified. Both APIs work with these models: an Anthropic request is turned
-into a chat request on your machine before it is sealed, so Claude Code needs no other setup. One
-limit of the encryption (E2EE v2) matters for agents: tool definitions, and the name and arguments
-of every tool call, are not sealed. The relaying peer can read them, and could change them: for a
-coding agent that includes the shell commands it runs and the text it writes to files.
+A model whose name starts with `tee/` runs inside a TEE (`"privacy": "tee-e2ee"` in `/v1/models`).
+Its servers say so in what they announce, and nobody has to take their word for it: before
+anything is sent, your gateway asks the server for the TEE's attestation, checks it itself, and
+seals the request to the key the TEE proved. The server that relays the request cannot read your
+messages, the system prompt, tool results or the answer, and `X-BitLLM-TEE` on the answer says
+what was verified. Asking for the `tee/` name is how you require this: such a request goes to no
+server whose TEE did not verify, and never in the clear. The same model under its plain name, if
+anyone serves it that way, is a separate entry in the list, served by other machines.
+
+Both APIs work with sealed models: an Anthropic request is turned into a chat request on your
+machine before it is sealed, so Claude Code needs only the `tee/` name as its model. One limit of
+the encryption (E2EE v2) matters for agents: tool definitions, and the name and arguments of every
+tool call, are not sealed. The relaying server can read them, and could change them: for a coding
+agent that includes the shell commands it runs and the text it writes to files.
+
+To serve a model from a TEE gateway you run, start your node with `--e2ee-only`. It announces its
+models as sealed, relays the gateway's attestation, and refuses any request that is not sealed.
+Clients accept the TEE builds listed in `internal/aci/policy.go`.
 
 A model you share stays on your machine: your gateway answers it from your own server, for free. If
 your server is down, the gateway answers 503. `--peer-fallback` opts in to using peers instead, and

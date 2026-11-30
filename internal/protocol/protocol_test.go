@@ -68,10 +68,19 @@ func TestValidAnnounce(t *testing.T) {
 		"zero slots": {Models: []string{"m"}},
 		"negative q": {Models: []string{"m"}, Max: 1, Q: -1},
 		"huge q":     {Models: []string{"m"}, Max: 1, Q: MaxQueueDepth*64 + 1},
+		// Sealed names must be announced models, and the tee/ prefix is each
+		// node's own: a name announced under it would pass for a sealed model.
+		"sealed, not served": {Models: []string{"m"}, Max: 1, Sealed: []string{"other"}},
+		"more sealed":        {Models: []string{"m"}, Max: 1, Sealed: []string{"m", "m"}},
+		"reserved prefix":    {Models: []string{SealedPrefix + "m"}, Max: 1},
 	} {
 		if ValidAnnounce(&a) {
 			t.Fatalf("accepted %s", name)
 		}
+	}
+	sealed := Announce{Models: []string{"m", "n"}, Max: 1, Sealed: []string{"n"}}
+	if !ValidAnnounce(&sealed) {
+		t.Fatal("rejected an announce with a sealed model")
 	}
 }
 
