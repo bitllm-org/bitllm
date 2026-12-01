@@ -295,8 +295,9 @@ place of yours. Three things are not covered, and the protocol says so itself:
 - Tool definitions and the names of tool calls stay readable. So do a `response_format` schema,
   `stop` sequences, and everything else that is not message text: roles, the model name, sampling
   settings, token counts and the length of each sealed field. The relaying server can read them and
-  cannot change them. `X-BitLLM-TEE` lists the ones that can hold your text after `readable=`, for
-  example `readable=tool-definitions,tool-names`. Keep private text out of tool descriptions.
+  cannot change them. `X-BitLLM-TEE` names the larger ones after `readable=`, for example
+  `readable=tool-definitions,tool-names`; the name a message carries and `tool_choice` are readable
+  too. Keep private text out of tool descriptions.
 - Errors are not authenticated. The relaying server can make up a refusal, so an error tells you
   nothing certain about the TEE.
 - A streamed answer comes in events, and nothing numbers them. Every event that reaches you is the
@@ -304,18 +305,20 @@ place of yours. Three things are not covered, and the protocol says so itself:
   the middle, repeat one or put them in another order. For text that loses or doubles some words.
   For a streamed tool call it can change the arguments, by leaving a piece of them out. The header
   says `stream=unsequenced` on every streamed answer. Your gateway does refuse a stream that ends
-  before the TEE itself says the answer is finished, so an answer cannot be cut off at the end
-  unnoticed. Noticing a piece missing from the middle takes the TEE's signed receipt, which BitLLM
-  does not check yet. An answer that is not streamed has no such gap: when an agent's tool calls
-  must reach you exactly as the model wrote them, ask with `"stream": false`.
+  without the TEE's own event that says the answer is finished. That stops a stream that is simply
+  cut off, but not one where earlier events are dropped and the last ones kept. Noticing a missing
+  piece takes the TEE's signed receipt, which BitLLM does not check yet. An answer that is not
+  streamed has no such gap: when an agent's tool calls must reach you exactly as the model wrote
+  them, ask with `"stream": false`.
 
 A sealed v2.1 request cannot be changed on the way, so your own gateway now does what the serving
 node used to do to it: it leaves out request fields that servers do not pass on, asks for one
 answer, and keeps `max_tokens` within the limit the server names. It also leaves out what the
 protocol would not seal and the model does not need: the `user` id, and members of a message other
-than its role, content, name, reasoning and tool calls. A server that relays for such a TEE has to
-run a BitLLM that knows v2.1. If it does not, your gateway says that the server must update, and
-sends nothing.
+than its role, content, name, reasoning, tool calls and tool call id. A server that relays for such
+a TEE has to run a BitLLM that knows v2.1. If it does not, that server refuses the sealed request,
+and your gateway says that the server must update and does not send the request again in any
+weaker form.
 
 With `e2ee=v2`, which is what an older TEE takes, less is covered. Tool definitions, and the name
 and arguments of every tool call, are not sealed. The relaying server can read them, and could
