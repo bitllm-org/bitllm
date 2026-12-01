@@ -359,7 +359,12 @@ func main() {
 	rolledBackFrom := startCheck(cfg.DataDir, *autoUpdate)
 
 	if *teePolicy != "" {
-		b, err := os.ReadFile(*teePolicy)
+		var b []byte
+		f, err := os.Open(*teePolicy)
+		if err == nil {
+			b, err = io.ReadAll(io.LimitReader(f, aci.MaxPolicyBytes+1))
+			f.Close()
+		}
 		if err == nil {
 			cfg.TEEPolicy, err = aci.ParsePolicy(b)
 		}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/google/go-tdx-guest/abi"
@@ -80,43 +81,119 @@ type Policy struct {
 	Accept []Measurements `json:"accept"`
 }
 
-// maxPolicyBuilds bounds a policy file.
-const maxPolicyBuilds = 256
+// A policy file is small: these bound what ParsePolicy reads.
+const (
+	maxPolicyBuilds = 256
+	MaxPolicyBytes  = 1 << 20
+)
 
 // ParsePolicy reads a policy file: {"accept": [{"name", "mrtd", "rtmr1",
 // "rtmr2", "compose_hash"}, ...]}, the measurements in hex as Verify reports
-// them for a build it does not know. A file decides what a client seals
-// prompts to, so anything unexpected in it is an error, not something to skip.
+// them for a build it does not know. The file decides what a client seals
+// prompts to, and a person reads it to decide whether to use it, so it has one
+// reading only: member names are exact, none comes twice, none is unknown,
+// every value is there at its full length, and nothing follows the policy.
 func ParsePolicy(b []byte) (Policy, error) {
+	if len(b) > MaxPolicyBytes {
+		return Policy{}, fmt.Errorf("aci: bad policy: over %d bytes", MaxPolicyBytes)
+	}
 	var p Policy
 	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&p); err != nil {
+	err := strictObject(d, func(key string) error {
+		if key != "accept" {
+			return fmt.Errorf("unknown member %q", key)
+		}
+		if t, err := d.Token(); err != nil || t != json.Delim('[') {
+			return errors.New("accept must be a list")
+		}
+		for d.More() {
+			if len(p.Accept) == maxPolicyBuilds {
+				return fmt.Errorf("more than %d builds", maxPolicyBuilds)
+			}
+			var m Measurements
+			n := len(p.Accept) + 1
+			if err := strictObject(d, func(key string) error {
+				var into *string
+				switch key {
+				case "name":
+					into = &m.Name
+				case "mrtd":
+					into = &m.MRTD
+				case "rtmr1":
+					into = &m.RTMR1
+				case "rtmr2":
+					into = &m.RTMR2
+				case "compose_hash":
+					into = &m.ComposeHash
+				default:
+					return fmt.Errorf("build %d: unknown member %q", n, key)
+				}
+				t, err := d.Token()
+				v, ok := t.(string)
+				if err != nil || !ok {
+					return fmt.Errorf("build %d: %s must be a string", n, key)
+				}
+				*into = v
+				return nil
+			}); err != nil {
+				return err
+			}
+			for _, f := range []struct {
+				name  string
+				v     *string
+				bytes int
+			}{{"mrtd", &m.MRTD, 48}, {"rtmr1", &m.RTMR1, 48}, {"rtmr2", &m.RTMR2, 48}, {"compose_hash", &m.ComposeHash, 32}} {
+				*f.v = strings.ToLower(trim0x(*f.v))
+				if raw, err := hex.DecodeString(*f.v); err != nil || len(raw) != f.bytes {
+					return fmt.Errorf("build %d: %s must be %d bytes in hex", n, f.name, f.bytes)
+				}
+			}
+			if len(m.Name) > 200 {
+				return fmt.Errorf("build %d: name is too long", n)
+			}
+			p.Accept = append(p.Accept, m)
+		}
+		_, err := d.Token() // the closing bracket
+		return err
+	})
+	if err == nil {
+		if _, more := d.Token(); more != io.EOF {
+			err = errors.New("text after the policy")
+		}
+	}
+	if err == nil && len(p.Accept) == 0 {
+		err = errors.New("it lists no build")
+	}
+	if err != nil {
 		return Policy{}, fmt.Errorf("aci: bad policy: %w", err)
 	}
-	if d.More() {
-		return Policy{}, errors.New("aci: bad policy: text after the policy")
-	}
-	if len(p.Accept) == 0 || len(p.Accept) > maxPolicyBuilds {
-		return Policy{}, fmt.Errorf("aci: a policy lists 1 to %d builds, this one %d", maxPolicyBuilds, len(p.Accept))
-	}
-	for i := range p.Accept {
-		m := &p.Accept[i]
-		for _, f := range []struct {
-			name  string
-			v     *string
-			bytes int
-		}{{"mrtd", &m.MRTD, 48}, {"rtmr1", &m.RTMR1, 48}, {"rtmr2", &m.RTMR2, 48}, {"compose_hash", &m.ComposeHash, 32}} {
-			*f.v = strings.ToLower(trim0x(*f.v))
-			if raw, err := hex.DecodeString(*f.v); err != nil || len(raw) != f.bytes {
-				return Policy{}, fmt.Errorf("aci: bad policy: build %d: %s must be %d bytes in hex", i+1, f.name, f.bytes)
-			}
-		}
-		if len(m.Name) > 200 {
-			return Policy{}, fmt.Errorf("aci: bad policy: build %d: name is too long", i+1)
-		}
-	}
 	return p, nil
+}
+
+// strictObject reads one JSON object from d, calling member for each name. The
+// callback reads the value. A name that comes twice is an error: decoders
+// differ on which one wins.
+func strictObject(d *json.Decoder, member func(key string) error) error {
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return errors.New("want an object")
+	}
+	seen := map[string]bool{}
+	for d.More() {
+		t, err := d.Token()
+		key, ok := t.(string)
+		if err != nil || !ok {
+			return errors.New("want a member name")
+		}
+		if seen[key] {
+			return fmt.Errorf("member %q comes twice", key)
+		}
+		seen[key] = true
+		if err := member(key); err != nil {
+			return err
+		}
+	}
+	_, err := d.Token() // the closing brace
+	return err
 }
 
 // With returns p with the builds of more added.
@@ -257,8 +334,13 @@ var verifyQuote = verify.TdxQuote
 
 // tdDebug is bit 0 of TD_ATTRIBUTES. In a debuggable TD the host can read and
 // change the TD's private memory and CPU state, so it can read the E2EE key
-// and every prompt sealed to it.
-const tdDebug = 1 << 0
+// and every prompt sealed to it. tdUnderDebug is the whole group Intel sets
+// aside for such flags, bits 0 to 7: a TD with any of them set is not to be
+// trusted, whatever a later TDX module uses the other seven for.
+const (
+	tdDebug      = 1 << 0
+	tdUnderDebug = 0xff
+)
 
 // checkTDAttributes refuses a debuggable TD. The same image measures the same
 // with debug on or off, so MRTD and the RTMRs the policy pins do not catch it,
@@ -267,7 +349,7 @@ func checkTDAttributes(attrs []byte) error {
 	if len(attrs) != 8 {
 		return errors.New("aci: quote has no TD attributes")
 	}
-	if a := binary.LittleEndian.Uint64(attrs); a&tdDebug != 0 {
+	if a := binary.LittleEndian.Uint64(attrs); a&tdUnderDebug != 0 {
 		return fmt.Errorf("aci: the TD is debuggable (td_attributes %#x), so its host can read it", a)
 	}
 	return nil

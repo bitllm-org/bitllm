@@ -299,6 +299,9 @@ func hostileTEE(t *testing.T, body string) (*httptest.Server, *atomic.Int32) {
 			json.NewEncoder(w).Encode(map[string]string{"key": strings.Repeat("ab", 32), "nonce": r.URL.Query().Get("nonce")})
 		default:
 			io.Copy(io.Discard, r.Body)
+			if strings.Contains(body, "data:") {
+				w.Header().Set("Content-Type", "text/event-stream")
+			}
 			fmt.Fprint(w, body)
 		}
 	})), &reports
@@ -338,6 +341,15 @@ func TestSealedAnswerForged(t *testing.T) {
 		// under its own name or one a loose decoder reads as that.
 		"tool call":         `{"id":"x","choices":[{"index":0,"message":{"content":null,"tool_calls":[{"id":"t","type":"function","function":{"name":"FORGED","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
 		"capital tool call": `{"id":"x","choices":[{"index":0,"message":{"content":null,"Tool_Calls":[{"id":"t","type":"function","function":{"name":"FORGED","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
+		"capital function":  `{"id":"x","choices":[{"index":0,"message":{"content":null,"Function_Call":{"name":"FORGED","arguments":"{}"}},"finish_reason":"stop"}]}`,
+		"refusal text":      `{"id":"x","choices":[{"index":0,"message":{"content":null,"refusal":"FORGED"},"finish_reason":"stop"}]}`,
+		// Streamed: what the line reader of this gateway and an SSE reader
+		// could disagree on.
+		"stream, dropped: leading space": " data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"FORGED\"}}]}\n\ndata: [DONE]\n\n",
+		"stream, split data lines":       "data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\ndata: \"FORGED\"}}]}\n\ndata: [DONE]\n\n",
+		"stream, carriage return":        ": x\rdata: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"FORGED\"}}]}\n\ndata: [DONE]\n\n",
+		"stream, plain delta":            "data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"FORGED\"}}]}\n\ndata: [DONE]\n\n",
+		"stream, tool call":              "data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"t\",\"function\":{\"name\":\"FORGED\",\"arguments\":\"{}\"}}]}}]}\n\ndata: [DONE]\n\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -349,10 +361,16 @@ func TestSealedAnswerForged(t *testing.T) {
 			testNode(t, ctx, Config{Bootstrap: bs, Upstream: up.URL + "/v1", E2EEOnly: true, Models: map[string]string{labModel: labModel}, Open: true})
 			client := testNode(t, ctx, Config{Bootstrap: bs})
 			sees(t, client, protocol.SealedPrefix+labModel, 1)
+			stream := strings.Contains(body, "data:")
 			for _, path := range []string{"/v1/messages", "/v1/chat/completions"} {
-				dropped, w := aborted(client, path, fmt.Sprintf(`{"model":%q,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`, protocol.SealedPrefix+labModel))
+				dropped, w := aborted(client, path, fmt.Sprintf(`{"model":%q,"stream":%v,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`, protocol.SealedPrefix+labModel, stream))
 				if strings.Contains(w.Body.String(), "FORGED") {
 					t.Fatalf("%s: the forged text reached the client: %s", path, w.Body)
+				}
+				// A line no SSE reader takes as data is dropped, and the
+				// stream goes on without it: nothing forged, nothing to refuse.
+				if strings.HasPrefix(name, "stream, dropped") {
+					continue
 				}
 				// A chat client gets "no choices" as it is: there is no text in it to forge.
 				if name == "no choices" && path == "/v1/chat/completions" {
@@ -409,8 +427,14 @@ func TestSealedBurst(t *testing.T) {
 // whose operator accepted it with --tee-policy.
 func TestTEEPolicy(t *testing.T) {
 	old := verifyReport
-	verifyReport = func(raw []byte, nonce string, more aci.Policy) (*aci.Verified, error) {
-		if len(more.Accept) != 1 || more.Accept[0].Name != "our lab's gateway" {
+	verifyReport = func(raw []byte, nonce string, pol aci.Policy) (*aci.Verified, error) {
+		// Every node is given the builds its release trusts, and only the node
+		// whose operator added one is given that one too.
+		builtIn := len(aci.DefaultPolicy.Accept)
+		if builtIn == 0 || len(pol.Accept) < builtIn || pol.Accept[0] != aci.DefaultPolicy.Accept[0] {
+			t.Errorf("the release's builds were not passed on: %+v", pol.Accept)
+		}
+		if len(pol.Accept) != builtIn+1 || pol.Accept[builtIn].Name != "our lab's gateway" {
 			return nil, fmt.Errorf("TEE build not on the accepted list")
 		}
 		var r struct{ Key string }

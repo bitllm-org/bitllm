@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -223,14 +224,21 @@ func (s *Session) OpenChat(doc map[string]any) error {
 		return err
 	}
 	id, _ := doc["id"].(string)
-	choices, _ := doc["choices"].([]any)
+	choices, ok := doc["choices"].([]any)
+	if !ok && doc["choices"] != nil {
+		// An object keyed "0" reads like a list to some clients.
+		return errors.New("aci: the answer's choices are not a list")
+	}
 	for pos, c := range choices {
 		ch, ok := c.(map[string]any)
 		if !ok {
 			continue
 		}
-		if err := exactNames(ch, "message", "delta"); err != nil {
+		if err := exactNames(ch, "message", "delta", "text"); err != nil {
 			return err
+		}
+		if present(ch["text"]) {
+			return fmt.Errorf("aci: choices.%d.text is not sealed", pos)
 		}
 		idx := pos
 		if n, ok := ch["index"].(json.Number); ok {
@@ -268,6 +276,24 @@ func (s *Session) OpenChat(doc map[string]any) error {
 				}
 				obj[f] = plain
 			}
+			// Whatever else a turn carries must hold no text: "refusal",
+			// an audio transcript or a member yet to be invented would
+			// reach the client readable and unchecked.
+			for k, v := range obj {
+				if k == "role" || k == "tool_calls" || k == "function_call" || slices.Contains(fields, k) {
+					continue
+				}
+				if _, number := v.(json.Number); number {
+					continue
+				}
+				switch v.(type) {
+				case bool, float64:
+					continue
+				}
+				if present(v) {
+					return fmt.Errorf("aci: choices.%d.%s.%s is not sealed", idx, part, k)
+				}
+			}
 		}
 	}
 	return nil
@@ -286,20 +312,31 @@ func exactNames(obj map[string]any, names ...string) error {
 	return nil
 }
 
-// OpenSSELine decrypts one line of a streamed chat completion. Lines that are
-// not data events, and the [DONE] marker, pass through.
+// OpenSSELine decrypts one line of a streamed chat completion, and returns
+// what to pass on: for a data line, the opened chunk as one event of its own;
+// for anything else, nothing. Only text this function checked goes on, in one
+// fixed form, because an SSE reader and this one must not disagree about what
+// a line says. A data line that is not one whole JSON object is refused: split
+// over several lines, a reader would join it back into a chunk nobody opened.
+// So is a carriage return inside a line, which ends a line for an SSE reader.
+// Comments, other fields and lines that only look like data (a leading space)
+// carry nothing a chat stream needs, and are dropped.
 func (s *Session) OpenSSELine(line []byte) ([]byte, error) {
-	t := bytes.TrimRight(line, "\r\n")
-	if !bytes.HasPrefix(t, []byte("data:")) {
-		return line, nil
+	t := bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
+	if bytes.IndexByte(t, '\r') >= 0 {
+		return nil, errors.New("aci: a carriage return inside a line of the answer")
 	}
-	payload := bytes.TrimSpace(t[5:])
-	if len(payload) == 0 || string(payload) == "[DONE]" {
-		return line, nil
+	payload, ok := bytes.CutPrefix(t, []byte("data:"))
+	if !ok {
+		return nil, nil
+	}
+	payload = bytes.TrimSpace(payload)
+	if string(payload) == "[DONE]" {
+		return []byte("data: [DONE]\n\n"), nil
 	}
 	doc, err := decode(payload)
 	if err != nil {
-		return line, nil // not JSON: an error event or a keepalive, nothing sealed
+		return nil, errors.New("aci: a data line of the answer is not one JSON object")
 	}
 	if err := s.OpenChat(doc); err != nil {
 		return nil, err
@@ -308,7 +345,7 @@ func (s *Session) OpenSSELine(line []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(append([]byte("data: "), b...), line[len(t):]...), nil
+	return append(append([]byte("data: "), b...), '\n', '\n'), nil
 }
 
 // OpenBody decrypts a buffered chat completion.

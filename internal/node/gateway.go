@@ -373,10 +373,12 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					}
 					b, sess, err := sealRequest(v, wireModel, body)
 					if err != nil {
+						w.Header().Del(teeHeader) // an earlier try may have set it
 						gatewayErr(w, path, 400, "could not encrypt this request: "+err.Error())
 						return
 					}
 					if len(b) > maxGatewayBody {
+						w.Header().Del(teeHeader)
 						gatewayErr(w, path, 413, msgTooLarge)
 						return
 					}

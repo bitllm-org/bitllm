@@ -463,7 +463,10 @@ func (m *messagesWriter) event(name string, v map[string]any) {
 
 // line takes one line of the chat stream.
 func (m *messagesWriter) line(line []byte) {
-	data, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:"))
+	// The lines come from OpenSSELine, in its one form. Read nothing else as
+	// data: a line this reader took and that one did not check would be text
+	// that never went through the TEE.
+	data, ok := bytes.CutPrefix(bytes.TrimSuffix(line, []byte("\r")), []byte("data:"))
 	if !ok || m.ended {
 		return
 	}

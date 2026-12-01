@@ -210,11 +210,59 @@ func TestSealOpenRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(line), `"content":"hello"`) || !strings.HasSuffix(string(line), "\n") {
+	if !strings.HasPrefix(string(line), "data: {") || !strings.Contains(string(line), `"content":"hello"`) || !strings.HasSuffix(string(line), "}\n\n") {
 		t.Fatalf("line %q", line)
 	}
-	if l, _ := s.OpenSSELine([]byte("data: [DONE]\n")); string(l) != "data: [DONE]\n" {
+	if l, _ := s.OpenSSELine([]byte("data: [DONE]\r\n")); string(l) != "data: [DONE]\n\n" {
 		t.Fatalf("done line %q", l)
+	}
+	// Only data lines go on, each as an event of its own. Blank lines,
+	// comments and other fields are dropped, and so is a line that would be
+	// data to a reader that trims it: no SSE reader takes it, and this one
+	// did not open it.
+	sealedHello := sv.seal(s, "c1", "choices.0.delta.content", "hello")
+	forged := `{"id":"c1","choices":[{"index":0,"delta":{"content":"FORGED"}}]}`
+	for _, dropped := range []string{"\n", "\r\n", ": keep-alive\n", "event: message\n", "id: 7\n", " data: " + forged + "\n", "\tdata: " + forged + "\n", "Data: " + forged + "\n"} {
+		if l, err := s.OpenSSELine([]byte(dropped)); err != nil || l != nil {
+			t.Fatalf("line %q: passed on %q, %v", dropped, l, err)
+		}
+	}
+	// A data line must be one whole JSON object, with no carriage return in
+	// it: a reader would join split lines, or break at the return, into a
+	// chunk nobody opened.
+	for name, refused := range map[string]string{
+		"first half":      `data: {"id":"c1","choices":[{"index":0,"delta":{"content":` + "\n",
+		"second half":     `data: "FORGED"}}]}` + "\n",
+		"carriage return": ": x\rdata: " + forged + "\n",
+		"not a number":    `data: {"id":"c1","x":NaN,"choices":[{"index":0,"delta":{"content":"FORGED"}}]}` + "\n",
+		"bare word":       "data: ping\n",
+		"a list":          "data: [" + forged + "]\n",
+	} {
+		if l, err := s.OpenSSELine([]byte(refused)); err == nil {
+			t.Fatalf("%s: passed on %q", name, l)
+		}
+	}
+	// Text beside the sealed content, and shapes some clients read as a list
+	// of choices or as a message, are refused as well.
+	for name, body := range map[string]string{
+		"refusal":            `{"id":"c1","choices":[{"index":0,"message":{"content":null,"refusal":"FORGED"}}]}`,
+		"audio transcript":   `{"id":"c1","choices":[{"index":0,"message":{"content":null,"audio":{"transcript":"FORGED"}}}]}`,
+		"unknown text":       `{"id":"c1","choices":[{"index":0,"delta":{"content":"` + sealedHello + `","note":"FORGED"}}]}`,
+		"choices object":     `{"id":"c1","choices":{"0":{"message":{"content":"FORGED"}}}}`,
+		"completion text":    `{"id":"c1","choices":[{"index":0,"text":"FORGED"}]}`,
+		"capital text":       `{"id":"c1","choices":[{"index":0,"Text":"FORGED"}]}`,
+		"capital function":   `{"id":"c1","choices":[{"index":0,"message":{"content":null,"Function_Call":{"name":"FORGED","arguments":"{}"}}}]}`,
+		"capital tool calls": `{"id":"c1","choices":[{"index":0,"delta":{"TOOL_CALLS":[{"id":"t","function":{"name":"FORGED","arguments":"{}"}}]}}]}`,
+	} {
+		if out, err := s.OpenBody([]byte(body)); err == nil {
+			t.Fatalf("%s: accepted as %s", name, out)
+		}
+	}
+	// What a real server sends beside the content still passes.
+	ordinary := `{"id":"c1","object":"chat.completion.chunk","created":1796073845,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"` + sealedHello +
+		`","reasoning_content":null,"tool_calls":[],"function_call":null,"refusal":null,"audio":null,"annotations":[]},"logprobs":null,"finish_reason":"stop","matched_stop":2}],"usage":{"prompt_tokens":3}}`
+	if out, err := s.OpenBody([]byte(ordinary)); err != nil || !strings.Contains(string(out), `"content":"hello"`) {
+		t.Fatalf("an ordinary chunk: %s %v", out, err)
 	}
 	// A plain answer where a sealed one was due is refused.
 	if _, err := s.OpenSSELine([]byte(`data: {"id":"c1","choices":[{"index":0,"delta":{"content":"plain"}}]}` + "\n")); err == nil {
@@ -350,6 +398,17 @@ func TestParsePolicy(t *testing.T) {
 		"not hex":       strings.Replace(file, d.ComposeHash, strings.Repeat("z", 64), 1),
 		"trailing text": file + `{"accept":[]}`,
 		"no compose":    strings.Replace(file, `"compose_hash"`, `"name"`, 1),
+		// One reading only: a second mrtd, a second list or a capital name
+		// would let the file mean one thing to a reader and another here.
+		"mrtd twice":       strings.Replace(file, `"mrtd"`, `"mrtd":"`+strings.Repeat("00", 48)+`","mrtd"`, 1),
+		"accept twice":     strings.Replace(file, `}]}`, `}],"accept":[]}`, 1),
+		"capital member":   strings.Replace(file, `"mrtd"`, `"MRTD"`, 1),
+		"capital accept":   strings.Replace(file, `"accept"`, `"ACCEPT"`, 1),
+		"trailing brace":   file + `}`,
+		"trailing bracket": file + `] anything`,
+		"value not string": strings.Replace(file, `"name":"my gateway"`, `"name":7`, 1),
+		"list of strings":  `{"accept":["` + d.ComposeHash + `"]}`,
+		"too large":        file + strings.Repeat(" ", MaxPolicyBytes),
 	} {
 		if _, err := ParsePolicy([]byte(bad)); err == nil {
 			t.Errorf("accepted a policy with %s", name)

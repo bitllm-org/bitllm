@@ -70,7 +70,9 @@ func TestThrottleSchedulingAndQuota(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(n.cfg.DataDir, "throttle.txt"), []byte(gray.String()+" # gray\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
+	// Noon, UTC: step 2 goes ten minutes back, which in the first ten minutes
+	// of a UTC day was yesterday, where the daily quota starts over.
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
 
 	// 1. Gray peer gets at most 1 concurrent slot even when server is otherwise idle.
 	st, _, a1 := n.admitWithAddr(gray, "/ip4/1.2.3.4/tcp/4001", "m", now, 0, 1000)
