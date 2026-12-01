@@ -284,6 +284,12 @@ agent that includes the shell commands it runs and the text it writes to files. 
 carries tools, `X-BitLLM-TEE` ends with `tools=unsealed` to say so; when it carries none, an answer
 that comes back with a tool call is refused.
 
+Sealing gives you privacy, not proof of who answered. The relaying server cannot read an answer, but
+it could replace one with text of its own, sealed to your key, without knowing what you asked. The
+TEE signs a receipt for every request that would show this, and BitLLM does not check those
+receipts yet. If a changed answer would cost you more than a wrong answer from any model does,
+count the relaying server among the parties you trust.
+
 To serve a model from a TEE gateway you run, start your node with `--e2ee-only`. It announces its
 models as sealed, relays the gateway's attestation, and refuses any request that is not sealed.
 

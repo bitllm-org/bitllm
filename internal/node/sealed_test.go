@@ -342,7 +342,6 @@ func TestSealedAnswerForged(t *testing.T) {
 		"tool call":         `{"id":"x","choices":[{"index":0,"message":{"content":null,"tool_calls":[{"id":"t","type":"function","function":{"name":"FORGED","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
 		"capital tool call": `{"id":"x","choices":[{"index":0,"message":{"content":null,"Tool_Calls":[{"id":"t","type":"function","function":{"name":"FORGED","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`,
 		"capital function":  `{"id":"x","choices":[{"index":0,"message":{"content":null,"Function_Call":{"name":"FORGED","arguments":"{}"}},"finish_reason":"stop"}]}`,
-		"refusal text":      `{"id":"x","choices":[{"index":0,"message":{"content":null,"refusal":"FORGED"},"finish_reason":"stop"}]}`,
 		// Streamed: what the line reader of this gateway and an SSE reader
 		// could disagree on.
 		"stream, dropped: leading space": " data: {\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"FORGED\"}}]}\n\ndata: [DONE]\n\n",

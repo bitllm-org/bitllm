@@ -143,6 +143,9 @@ func TestVerifyRefusesDebugTD(t *testing.T) {
 		{live, true},
 		{live | 1<<30, true}, // PKS is not a debug flag
 		{live | tdDebug, false},
+		{live | 1<<1, false}, // the rest of the group Intel keeps for debug flags
+		{live | 1<<7, false},
+		{live | 1<<8, true}, // outside it
 	} {
 		_, err := Verify(withTDAttributes(t, raw, c.attrs), nonce, at, DefaultPolicy)
 		if c.ok && err != nil {
@@ -222,10 +225,14 @@ func TestSealOpenRoundTrip(t *testing.T) {
 	// did not open it.
 	sealedHello := sv.seal(s, "c1", "choices.0.delta.content", "hello")
 	forged := `{"id":"c1","choices":[{"index":0,"delta":{"content":"FORGED"}}]}`
-	for _, dropped := range []string{"\n", "\r\n", ": keep-alive\n", "event: message\n", "id: 7\n", " data: " + forged + "\n", "\tdata: " + forged + "\n", "Data: " + forged + "\n"} {
+	for _, dropped := range []string{"\n", "\r\n", "data:\n", "data: \r\n", "event: message\n", "id: 7\n", " data: " + forged + "\n", "\tdata: " + forged + "\n", "Data: " + forged + "\n"} {
 		if l, err := s.OpenSSELine([]byte(dropped)); err != nil || l != nil {
 			t.Fatalf("line %q: passed on %q, %v", dropped, l, err)
 		}
+	}
+	// A comment goes on as a bare one: a keepalive, with none of its text.
+	if l, err := s.OpenSSELine([]byte(": FORGED keep-alive\n")); err != nil || string(l) != ":\n\n" {
+		t.Fatalf("comment: %q %v", l, err)
 	}
 	// A data line must be one whole JSON object, with no carriage return in
 	// it: a reader would join split lines, or break at the return, into a
@@ -242,12 +249,9 @@ func TestSealOpenRoundTrip(t *testing.T) {
 			t.Fatalf("%s: passed on %q", name, l)
 		}
 	}
-	// Text beside the sealed content, and shapes some clients read as a list
-	// of choices or as a message, are refused as well.
+	// Shapes some clients read as a list of choices or as the answer's text
+	// are refused as well.
 	for name, body := range map[string]string{
-		"refusal":            `{"id":"c1","choices":[{"index":0,"message":{"content":null,"refusal":"FORGED"}}]}`,
-		"audio transcript":   `{"id":"c1","choices":[{"index":0,"message":{"content":null,"audio":{"transcript":"FORGED"}}}]}`,
-		"unknown text":       `{"id":"c1","choices":[{"index":0,"delta":{"content":"` + sealedHello + `","note":"FORGED"}}]}`,
 		"choices object":     `{"id":"c1","choices":{"0":{"message":{"content":"FORGED"}}}}`,
 		"completion text":    `{"id":"c1","choices":[{"index":0,"text":"FORGED"}]}`,
 		"capital text":       `{"id":"c1","choices":[{"index":0,"Text":"FORGED"}]}`,
@@ -258,9 +262,11 @@ func TestSealOpenRoundTrip(t *testing.T) {
 			t.Fatalf("%s: accepted as %s", name, out)
 		}
 	}
-	// What a real server sends beside the content still passes.
-	ordinary := `{"id":"c1","object":"chat.completion.chunk","created":1796073845,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"` + sealedHello +
-		`","reasoning_content":null,"tool_calls":[],"function_call":null,"refusal":null,"audio":null,"annotations":[]},"logprobs":null,"finish_reason":"stop","matched_stop":2}],"usage":{"prompt_tokens":3}}`
+	// What servers send beside the content still passes: vLLM, SGLang and
+	// gateways in front of them each add members of their own.
+	ordinary := `{"id":"c1","object":"chat.completion.chunk","created":1796073845,"model":"m","choices":[{"index":0,"text":"","delta":{"role":"assistant","content":"` + sealedHello +
+		`","reasoning_content":null,"tool_calls":[],"function_call":null,"refusal":"","audio":null,"annotations":[{"type":"url_citation"}],"name":"bot","tool_call_id":"",` +
+		`"token_ids":[1,2],"reasoning_details":[{"type":"summary"}],"provider_specific_fields":{"refusal":null}},"logprobs":null,"finish_reason":"stop","matched_stop":2}],"usage":{"prompt_tokens":3}}`
 	if out, err := s.OpenBody([]byte(ordinary)); err != nil || !strings.Contains(string(out), `"content":"hello"`) {
 		t.Fatalf("an ordinary chunk: %s %v", out, err)
 	}

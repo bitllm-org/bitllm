@@ -12,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -191,12 +190,14 @@ func (s *Session) SealChat(body map[string]any) error {
 func (s *Session) ToolsInClear() bool { return s.toolsInClear }
 
 // present reports whether a decoded JSON value holds anything. Null, an empty
-// array and an empty object do not: servers send those when there is no tool
-// call.
+// string, an empty array and an empty object do not: servers send those when
+// there is no tool call.
 func present(v any) bool {
 	switch x := v.(type) {
 	case nil:
 		return false
+	case string:
+		return x != ""
 	case []any:
 		return len(x) > 0
 	case map[string]any:
@@ -212,13 +213,19 @@ var choiceFields = map[string][]string{
 }
 
 // OpenChat decrypts a chat completion, or one streamed chunk of it, in place.
-// Every content field must open: a plain one means the answer did not come
-// from the sealed path, and is refused. So is a member whose name differs from
-// a content field's or a tool call's only in case, or content that is not a
-// string: a client that reads names loosely (Go's decoder does) would take
-// either for the answer, and neither went through the TEE. A tool call is
-// refused when the request offered no tools. E2EE v2 does not seal tool calls,
-// so when it did offer tools they pass unchecked.
+//
+// What this checks is that the answer's text crossed the relay unreadable. A
+// content field in the clear is refused, since whoever passed it on could read
+// it. So is a member whose name differs from a content field's or a tool
+// call's only in case, or content that is not a string: a client that reads
+// names loosely (Go's decoder does) would take those for the answer. A tool
+// call is refused when the request offered no tools.
+//
+// What it does not check is who sealed the answer. A field is sealed to the
+// client's public key, which travels in a request header, so a relay can seal
+// text of its own and it will open here. E2EE v2 leaves that to the TEE's
+// signed receipt for the request (spec/aci.md §7), which nothing here reads
+// yet: an answer is private, not proven to be the model's.
 func (s *Session) OpenChat(doc map[string]any) error {
 	if err := exactNames(doc, "choices"); err != nil {
 		return err
@@ -276,24 +283,6 @@ func (s *Session) OpenChat(doc map[string]any) error {
 				}
 				obj[f] = plain
 			}
-			// Whatever else a turn carries must hold no text: "refusal",
-			// an audio transcript or a member yet to be invented would
-			// reach the client readable and unchecked.
-			for k, v := range obj {
-				if k == "role" || k == "tool_calls" || k == "function_call" || slices.Contains(fields, k) {
-					continue
-				}
-				if _, number := v.(json.Number); number {
-					continue
-				}
-				switch v.(type) {
-				case bool, float64:
-					continue
-				}
-				if present(v) {
-					return fmt.Errorf("aci: choices.%d.%s.%s is not sealed", idx, part, k)
-				}
-			}
 		}
 	}
 	return nil
@@ -314,23 +303,30 @@ func exactNames(obj map[string]any, names ...string) error {
 
 // OpenSSELine decrypts one line of a streamed chat completion, and returns
 // what to pass on: for a data line, the opened chunk as one event of its own;
-// for anything else, nothing. Only text this function checked goes on, in one
-// fixed form, because an SSE reader and this one must not disagree about what
-// a line says. A data line that is not one whole JSON object is refused: split
-// over several lines, a reader would join it back into a chunk nobody opened.
-// So is a carriage return inside a line, which ends a line for an SSE reader.
-// Comments, other fields and lines that only look like data (a leading space)
-// carry nothing a chat stream needs, and are dropped.
+// for a comment, a bare comment, so the caller still sees a keepalive; for
+// anything else, nothing. Only text this function read goes on, in one fixed
+// form, because an SSE reader and this one must not disagree about what a line
+// says. A data line that is not one whole JSON object is refused: split over
+// several lines, a reader would join it back into a chunk nobody opened. So is
+// a carriage return inside a line, which ends a line for an SSE reader. Other
+// fields and lines that only look like data (a leading space) carry nothing a
+// chat stream needs, and are dropped.
 func (s *Session) OpenSSELine(line []byte) ([]byte, error) {
 	t := bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
 	if bytes.IndexByte(t, '\r') >= 0 {
 		return nil, errors.New("aci: a carriage return inside a line of the answer")
+	}
+	if bytes.HasPrefix(t, []byte(":")) {
+		return []byte(":\n\n"), nil
 	}
 	payload, ok := bytes.CutPrefix(t, []byte("data:"))
 	if !ok {
 		return nil, nil
 	}
 	payload = bytes.TrimSpace(payload)
+	if len(payload) == 0 {
+		return nil, nil
+	}
 	if string(payload) == "[DONE]" {
 		return []byte("data: [DONE]\n\n"), nil
 	}
