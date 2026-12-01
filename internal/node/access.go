@@ -267,8 +267,9 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 		// waiting. Its credits still count, the shared pool is not charged.
 		class, open = classThrottled, false
 		t.throttle, t.open, t.overQuota = true, false, true
-		peerCap = min(2, n.perPeerSlots())
-		peerQueueCap = 1
+		// The lane's own cap bounds it; agent clients send several at once.
+		peerCap = n.perPeerSlots()
+		peerQueueCap = 4
 		reserved, ok = 0, true
 		n.refused.overQuota.Add(1)
 	}
