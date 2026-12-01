@@ -187,6 +187,7 @@ type Node struct {
 	openInflight atomic.Int32                      // slots held by uninvited nodes on an open server
 	imgMu        sync.Mutex
 	imgLimit     map[string]int // upstream model -> most images its server takes, learned from a refusal
+	upCool       upCooldown     // upstream models at their API's rate limit, held off until it resets
 	audits       *audits        // nil without --audit
 	peerMem      peerMemory     // how peers have done per model, for candidates
 

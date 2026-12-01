@@ -555,7 +555,9 @@ func peerFacing(path string, from peer.ID, pe *peerError) *peerError {
 	if len(detail) > 4096 {
 		detail = detail[:4096]
 	}
-	log.Printf("%s for peer %s failed: %d %q", path, from, pe.status, detail)
+	if !isBusy(pe.status, pe.msg) { // a rate limit hold is logged once, in coolUpstream
+		log.Printf("%s for peer %s failed: %d %q", path, from, pe.status, detail)
+	}
 	switch {
 	case pe.status < 400, pe.status >= 500, pe.status == 401, pe.status == 403, pe.status == 407:
 		return &peerError{status: 502, msg: msgUpstream}
