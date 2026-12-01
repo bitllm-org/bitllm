@@ -1,7 +1,9 @@
 //go:build live
 
 // Live checks against tee.redpill.ai: go test -tags live ./internal/aci/
-// With REDPILL_KEY set it also sends one sealed chat request.
+// With REDPILL_KEY set it also sends sealed chat requests. ACI_LIVE_BASE names
+// another gateway (https://inference-beta.phala.com/v1), and ACI_LIVE_POLICY a
+// --tee-policy file with its build.
 package aci
 
 import (
@@ -18,9 +20,29 @@ import (
 	"time"
 )
 
-const liveBase = "https://tee.redpill.ai/v1"
+var liveBase = "https://tee.redpill.ai/v1"
+
+func livePolicy(t *testing.T) Policy {
+	if b := os.Getenv("ACI_LIVE_BASE"); b != "" {
+		liveBase = b
+	}
+	pol := DefaultPolicy
+	if f := os.Getenv("ACI_LIVE_POLICY"); f != "" {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		more, err := ParsePolicy(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pol = pol.With(more)
+	}
+	return pol
+}
 
 func liveVerify(t *testing.T) *Verified {
+	pol := livePolicy(t)
 	n := make([]byte, 32)
 	rand.Read(n)
 	nonce := hex.EncodeToString(n)
@@ -30,11 +52,11 @@ func liveVerify(t *testing.T) *Verified {
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, MaxReport))
-	v, err := Verify(raw, nonce, time.Now(), DefaultPolicy)
+	v, err := Verify(raw, nonce, time.Now(), pol)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("verified: commit %s compose %s keyset %s until %s", v.RepoCommit, v.ComposeHash, v.Digest, v.NotAfter)
+	t.Logf("verified: e2ee %s, commit %s compose %s keyset %s until %s", v.E2EE(), v.RepoCommit, v.ComposeHash, v.Digest, v.NotAfter)
 	st, err := CheckTCB(raw, time.Now(), nil)
 	if err != nil || st != TCBUpToDate {
 		t.Fatalf("TCB: %q, %v", st, err)

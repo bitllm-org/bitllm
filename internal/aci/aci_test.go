@@ -24,11 +24,11 @@ import (
 func TestAADVectors(t *testing.T) {
 	s := &Session{model: "demo-model", nonce: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", ts: 1750000000}
 	req := `{"algo":"x25519-aes-256-gcm-hkdf-sha256","field":"messages.0.content","model":"demo-model","nonce":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","purpose":"aci.e2ee.request.v2","ts":1750000000}`
-	if got := string(s.aad("aci.e2ee.request.v2", "", "messages.0.content")); got != req {
+	if got := string(s.fieldAAD(false, "", "messages.0.content")); got != req {
 		t.Fatalf("request aad\n got %s\nwant %s", got, req)
 	}
 	resp := `{"algo":"x25519-aes-256-gcm-hkdf-sha256","field":"choices.0.message.content","id":"chatcmpl-123","model":"demo-model","nonce":"000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f","purpose":"aci.e2ee.response.v2","ts":1750000000}`
-	if got := string(s.aad("aci.e2ee.response.v2", "chatcmpl-123", "choices.0.message.content")); got != resp {
+	if got := string(s.fieldAAD(true, "chatcmpl-123", "choices.0.message.content")); got != resp {
 		t.Fatalf("response aad\n got %s\nwant %s", got, resp)
 	}
 	// The vector's service key, from a seed of 32 x 0x03.
@@ -162,27 +162,16 @@ func TestVerifyRefusesDebugTD(t *testing.T) {
 type service struct{ key *ecdh.PrivateKey }
 
 func (sv service) open(t *testing.T, s *Session, field, ct string) string {
-	b, _ := hex.DecodeString(ct)
-	eph, _ := ecdh.X25519().NewPublicKey(b[:32])
-	shared, _ := sv.key.ECDH(eph)
-	a, _ := gcm(shared)
-	plain, err := a.Open(nil, b[32:44], b[44:], s.aad("aci.e2ee.request.v2", "", field))
+	plain, err := Service{Key: sv.key}.OpenField(s, field, ct)
 	if err != nil {
 		t.Fatalf("service cannot open %s: %v", field, err)
 	}
-	return string(plain)
+	return plain
 }
 
 func (sv service) seal(s *Session, id, field, plain string) string {
-	clientPub, _ := hex.DecodeString(s.Headers()["X-Client-Pub-Key"])
-	cp, _ := ecdh.X25519().NewPublicKey(clientPub)
-	eph, _ := ecdh.X25519().GenerateKey(rand.Reader)
-	shared, _ := eph.ECDH(cp)
-	a, _ := gcm(shared)
-	nonce := make([]byte, 12)
-	rand.Read(nonce)
-	out := append(eph.PublicKey().Bytes(), nonce...)
-	return hex.EncodeToString(a.Seal(out, nonce, []byte(plain), s.aad("aci.e2ee.response.v2", id, field)))
+	in, _ := SessionV2(s.model, s.Headers())
+	return Service{Key: sv.key}.SealField(in, id, field, plain)
 }
 
 func TestSealOpenRoundTrip(t *testing.T) {

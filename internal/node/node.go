@@ -91,7 +91,7 @@ type Config struct {
 	NewDaily         int64                  // with --open: credits a node first seen here less than a day ago may use per UTC day (0: FreeDaily)
 	QuotaNote        string                 // appended to the quota refusal, e.g. where to buy more
 	OpenDailyHard    bool                   // with --open: once --open-daily is spent, refuse uninvited nodes rather than serve them when idle
-	E2EEOnly         bool                   // serve only requests sealed to the upstream's TEE (ACI E2EE v2), and serve its attestation
+	E2EEOnly         bool                   // serve only requests sealed to the upstream's TEE (ACI E2EE v2 or v2.1), and serve its attestation
 	TEEPolicy        aci.Policy             // TEE builds this node accepts beside the ones the release trusts (--tee-policy)
 	Roots            []string               // accounts at the top of the invite tree; none = membership off
 	Open             bool                   // serve uninvited nodes like members (any free slot, quota per node)
@@ -141,6 +141,7 @@ type Node struct {
 	teeKeys      map[peer.ID]teeKey        // the TEE behind each sealed server, as last checked (gateway)
 	teeLast      map[string]teeKey         // per sealed model, the TEE a request was last sealed to (GET /status)
 	teeBusy      map[peer.ID]chan struct{} // closed when the report being fetched through that server is in
+	teeCaps      map[peer.ID]int           // the token limit a sealed server named when it refused a request (gateway)
 	seen         *firstSeen                // when each node first asked us for work (--new-daily)
 	host         host.Host
 	dht          *dht.IpfsDHT

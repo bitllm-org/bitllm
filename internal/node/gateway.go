@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bitllm-org/bitllm/internal/account"
+	"github.com/bitllm-org/bitllm/internal/aci"
 	"github.com/bitllm-org/bitllm/internal/assets"
 	"github.com/bitllm-org/bitllm/internal/models"
 	"github.com/bitllm-org/bitllm/internal/protocol"
@@ -330,11 +331,13 @@ func (n *Node) complete(path string) http.HandlerFunc {
 		// spins when every peer refused at once.
 		var last, denied error
 		refused := map[peer.ID]bool{} // servers that serve only an allow list we are not on
+		capped := map[peer.ID]bool{}  // sealed servers asked again within the token limit they named
 		saidBusy := map[peer.ID]bool{}
 		deadline := time.Now().Add(busyWait)
 		for {
 			busy, tried := true, 0
-			for _, p := range cands {
+			for i := 0; i < len(cands); i++ {
+				p := cands[i]
 				if tried == 3 {
 					break
 				}
@@ -353,6 +356,7 @@ func (n *Node) complete(path string) http.HandlerFunc {
 				send := body
 				var sealed *openWriter
 				var sealHdr map[string]string
+				var sess *aci.Session
 				if tee {
 					// Seal to the TEE behind this server, which we check
 					// ourselves: its announce is only a claim. Each try is
@@ -365,13 +369,14 @@ func (n *Node) complete(path string) http.HandlerFunc {
 						n.peerMem.failed(p, offer, time.Now())
 						tried++
 						busy = false
-						last = &peerError{502, teeErr(err)}
+						last = &peerError{status: 502, msg: teeErr(err)}
 						if next := time.Now().Add(peerWait); next.After(deadline) {
 							deadline = next
 						}
 						continue
 					}
-					b, sess, err := sealRequest(v, wireModel, body)
+					var b []byte
+					b, sess, err = sealRequest(v, wireModel, body, n.teeCap(p))
 					if err != nil {
 						w.Header().Del(teeHeader) // an earlier try may have set it
 						gatewayErr(w, path, 400, "could not encrypt this request: "+err.Error())
@@ -384,15 +389,13 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					}
 					sealed = &openWriter{ResponseWriter: opened, sess: sess, stream: req.Stream}
 					send, sealHdr, out = b, sess.Headers(), sealed
-					// Tell the caller what it was sealed to, so anyone can see
-					// the answer came through a TEE this client checked itself.
-					// E2EE v2 seals message contents only: tool definitions and
-					// tool calls stay readable, and the header says so.
-					summary := teeSummary(v)
-					if sess.ToolsInClear() {
-						summary += "; tools=unsealed"
-					}
-					w.Header().Set(teeHeader, summary)
+					// Tell the caller what the request was sealed to: a TEE this
+					// client checked itself, which is all "verified" says. Whether
+					// the answer is proven to be that TEE's depends on the version
+					// the header names: under e2ee=v2.1 it is, under e2ee=v2 it is
+					// only private. The header also says what of tools stayed
+					// readable (toolsNote).
+					w.Header().Set(teeHeader, teeSummary(v)+toolsNote(sess))
 				}
 				started, err := n.inferSealed(r.Context(), p, wire, send, req.Stream, out, wait, sealHdr)
 				if sealed != nil && sealed.err != nil {
@@ -444,6 +447,22 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					panic(http.ErrAbortHandler)
 				}
 				var pe *peerError
+				if sess != nil && sess.Version() == "2.1" && errors.As(err, &pe) {
+					if pe.maxTokens > 0 && !capped[p] {
+						// The server cannot lower max_tokens in a sealed body.
+						// It named its limit: seal the request again within
+						// it, and ask this server once more.
+						capped[p] = true
+						n.setTEECap(p, pe.maxTokens)
+						i--
+						continue
+					}
+					if pe.status == 403 && strings.Contains(pe.msg, "takes only chat requests sealed to its TEE") {
+						// Its bitllm predates E2EE v2.1 and dropped the request
+						// key. Say that, and never send the request as v2.
+						err = &peerError{status: 502, msg: msgOldServer}
+					}
+				}
 				if errors.As(err, &pe) && notAllowed(pe.status, pe.msg) {
 					// Skip it, here and in the retries; another server may answer.
 					refused[p], denied = true, err

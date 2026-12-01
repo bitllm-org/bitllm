@@ -11,17 +11,18 @@ import (
 
 // Anthropic Messages for models behind a TEE.
 //
-// E2EE v2 defines sealed fields for OpenAI chat completions only, and a TEE
-// gateway refuses a sealed request on any other route. So for a sealed model
-// the gateway turns a /v1/messages request into a chat completions request
-// before sealing it, and turns the opened chat answer back into Messages
-// shape for the local client. The serving peer and the TEE see a chat request
-// either way. This is what lets Claude Code use a sealed model.
+// E2EE v2 and v2.1 define sealed fields for OpenAI chat completions only, and
+// a TEE gateway refuses a sealed request on any other route. So for a sealed
+// model the gateway turns a /v1/messages request into a chat completions
+// request before sealing it, and turns the opened chat answer back into
+// Messages shape for the local client. The serving peer and the TEE see a chat
+// request either way. This is what lets Claude Code use a sealed model.
 //
-// What E2EE v2 leaves readable stays readable here too: tool definitions and
-// the name and arguments of each tool call cross the serving peer in the
-// clear. Message text, tool results, the system prompt and the answer are
-// sealed.
+// What the encryption leaves readable stays readable here too. Under E2EE v2
+// that is tool definitions and the name and arguments of each tool call. Under
+// v2.1 the arguments are sealed, and only definitions and names are readable.
+// Message text, tool results, the system prompt and the answer are sealed
+// under both.
 
 // messagesToChat turns an Anthropic Messages request into an OpenAI chat
 // completions request for the same model.
@@ -172,7 +173,8 @@ func userToChat(content any) (results, rest []any) {
 
 // assistantToChat turns the content of an assistant turn into one chat
 // message. Thinking blocks are left out: E2EE v2 seals no field that could
-// carry them back, so they would cross the serving peer in the clear.
+// carry them back, so they would cross the serving peer in the clear, and this
+// runs before the gateway knows which version the answering TEE takes.
 func assistantToChat(content any) map[string]any {
 	msg := map[string]any{"role": "assistant"}
 	blocks, ok := content.([]any)

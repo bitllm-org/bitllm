@@ -20,95 +20,156 @@ import (
 
 const teeModel = "phala/deepseek-v4.1-flash-1017-uncensored"
 
-// teeUpstream stands in for a TEE gateway: it serves a "report" carrying its
-// E2EE key, opens sealed requests and seals its answers. seen collects every
-// request body it got, to show what the relaying server could read.
+// fakeTEE stands in for a TEE gateway: it serves a "report" carrying its E2EE
+// key, opens sealed chat requests and seals its answers, with E2EE v2 or, when
+// the request says so, v2.1.
+type fakeTEE struct {
+	*httptest.Server
+	sv    aci.Service
+	model string
+	v21   bool // the report lists the key as a v2.1 key too
+
+	mu      sync.Mutex
+	got     []string         // every chat request as it arrived: what the relaying server could read
+	sent    []string         // every answer as it left: what that server could read of it
+	asked   []map[string]any // every request that opened, as the model would read it
+	refused []string         // why each other request was refused, by its error type
+}
+
+// teeUpstream is a fake TEE that takes E2EE v2 only, as gateways did before
+// v2.1. seen collects every request body it got.
 func teeUpstream(t *testing.T) (*httptest.Server, *[]string) { return teeUpstreamFor(t, teeModel) }
 
 // teeUpstreamFor is teeUpstream for any model name, with a key of its own.
 func teeUpstreamFor(t *testing.T, teeModel string) (*httptest.Server, *[]string) {
+	f := newFakeTEE(t, teeModel, false)
+	return f.Server, &f.got
+}
+
+// said is the text of one message as the model reads it.
+func said(content any) string {
+	if s, ok := content.(string); ok {
+		return s
+	}
+	b, _ := json.Marshal(content)
+	return string(b)
+}
+
+func newFakeTEE(t *testing.T, model string, v21 bool) *fakeTEE {
 	key, _ := ecdh.X25519().GenerateKey(rand.Reader)
-	sv := aci.Service{Key: key}
-	var mu sync.Mutex
-	var seen []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	f := &fakeTEE{sv: aci.Service{Key: key, V2Only: !v21}, model: model, v21: v21}
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/models":
-			fmt.Fprintf(w, `{"data":[{"id":%q}]}`, teeModel)
+			fmt.Fprintf(w, `{"data":[{"id":%q}]}`, model)
 		case "/v1/aci/attestation":
-			json.NewEncoder(w).Encode(map[string]string{"key": fmt.Sprintf("%x", key.PublicKey().Bytes()), "nonce": r.URL.Query().Get("nonce")})
+			json.NewEncoder(w).Encode(map[string]any{"key": fmt.Sprintf("%x", key.PublicKey().Bytes()), "nonce": r.URL.Query().Get("nonce"), "v21": v21})
 		case "/v1/chat/completions":
 			raw, _ := io.ReadAll(r.Body)
-			mu.Lock()
-			seen = append(seen, string(raw))
-			mu.Unlock()
-			var body struct {
-				Model    string `json:"model"`
-				Stream   bool   `json:"stream"`
-				Provider struct {
-					ACIVerified bool `json:"aci_verified"`
-				} `json:"provider"`
-				Messages []struct {
-					Content string `json:"content"`
-				} `json:"messages"`
-				Tools []any `json:"tools"`
-			}
-			json.Unmarshal(raw, &body)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.got = append(f.got, string(raw))
 			h := map[string]string{}
-			for _, k := range aci.HeaderNames {
+			for _, k := range append([]string{aci.HeaderRequestKey}, aci.HeaderNames...) {
 				h[k] = r.Header.Get(k)
 			}
-			s, err := sv.Session(body.Model, h)
-			if err != nil || !body.Provider.ACIVerified {
-				http.Error(w, `{"error":{"type":"e2ee_header_missing"}}`, 400)
+			refuse := func(kind string) {
+				f.refused = append(f.refused, kind)
+				http.Error(w, fmt.Sprintf(`{"error":{"type":%q,"message":%q}}`, kind, kind), 400)
+			}
+			s, body, err := f.sv.Open(h, raw)
+			if err != nil {
+				refuse(err.Error())
 				return
 			}
-			var said []string
-			for i, m := range body.Messages {
-				p, err := sv.OpenField(s, fmt.Sprintf("messages.%d.content", i), m.Content)
-				if err != nil {
-					http.Error(w, `{"error":{"type":"e2ee_decryption_failed"}}`, 400)
-					return
-				}
-				said = append(said, p)
+			if p, _ := body["provider"].(map[string]any); p["aci_verified"] != true {
+				refuse("e2ee_header_missing")
+				return
 			}
-			answer := "you said: " + strings.Join(said, " | ")
-			if !body.Stream {
-				call := ""
-				if len(body.Tools) > 0 {
-					// E2EE v2 leaves tool calls readable, as a real gateway does.
-					call = `,"tool_calls":[{"id":"t1","type":"function","function":{"name":"lookup","arguments":"{}"}}]`
+			f.asked = append(f.asked, body)
+			var parts []string
+			for _, m := range body["messages"].([]any) {
+				if c := m.(map[string]any)["content"]; c != nil {
+					parts = append(parts, said(c))
 				}
-				fmt.Fprintf(w, `{"id":"r1","choices":[{"index":0,"message":{"role":"assistant","content":%q%s}}],"usage":{"prompt_tokens":5,"completion_tokens":3}}`,
-					sv.SealField(s, "r1", "choices.0.message.content", answer), call)
+			}
+			answer := "you said: " + strings.Join(parts, " | ")
+			tools, _ := body["tools"].([]any)
+			finish := "stop"
+			if len(tools) > 0 {
+				finish = "tool_calls"
+			}
+			const args = `{"path":"secret-path"}`
+			usage := map[string]any{"prompt_tokens": 5, "completion_tokens": 3}
+			// send seals one answer object and writes it out.
+			send := func(doc map[string]any, sse bool) {
+				doc["id"] = "r1"
+				if err := f.sv.Seal(s, doc); err != nil {
+					t.Errorf("fake TEE: %v", err)
+				}
+				b, _ := json.Marshal(doc)
+				f.sent = append(f.sent, string(b))
+				if sse {
+					fmt.Fprintf(w, "data: %s\n\n", b)
+				} else {
+					w.Write(b)
+				}
+			}
+			if stream, _ := body["stream"].(bool); !stream {
+				msg := map[string]any{"role": "assistant", "content": answer}
+				if len(tools) > 0 {
+					msg["tool_calls"] = []any{map[string]any{"id": "t1", "type": "function", "function": map[string]any{"name": "lookup", "arguments": args}}}
+				}
+				send(map[string]any{"choices": []any{map[string]any{"index": 0, "message": msg, "finish_reason": finish}}, "usage": usage}, false)
 				return
 			}
 			w.Header().Set("Content-Type", "text/event-stream")
-			for i, part := range []string{answer[:5], answer[5:]} {
-				_ = i
-				fmt.Fprintf(w, "data: {\"id\":\"r1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\n", sv.SealField(s, "r1", "choices.0.delta.content", part))
+			delta := func(d map[string]any) {
+				send(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": d}}}, true)
 			}
-			fmt.Fprint(w, "data: {\"id\":\"r1\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n")
+			delta(map[string]any{"role": "assistant", "content": ""})
+			delta(map[string]any{"content": answer[:5]})
+			delta(map[string]any{"content": answer[5:]})
+			if len(tools) > 0 {
+				delta(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "t1", "type": "function", "function": map[string]any{"name": "lookup", "arguments": ""}}}})
+				delta(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "function": map[string]any{"arguments": args[:9]}}}})
+				delta(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "function": map[string]any{"arguments": args[9:]}}}})
+			}
+			send(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": finish}}}, true)
+			// As a real gateway: usage only when the request asks for it.
+			if so, _ := body["stream_options"].(map[string]any); so["include_usage"] == true {
+				send(map[string]any{"choices": []any{}, "usage": usage}, true)
+			}
+			fmt.Fprint(w, "data: [DONE]\n\n")
 		default:
 			http.NotFound(w, r)
 		}
 	}))
-	return srv, &seen
+	t.Cleanup(f.Close)
+	return f
+}
+
+// fakeReport is verifyReport for the reports of fakeTEE.
+func fakeReport(raw []byte, nonce string) (*aci.Verified, error) {
+	var r struct {
+		Key, Nonce string
+		V21        bool
+	}
+	json.Unmarshal(raw, &r)
+	if r.Nonce != nonce {
+		return nil, fmt.Errorf("stale report")
+	}
+	var k []byte
+	fmt.Sscanf(r.Key, "%x", &k)
+	v := &aci.Verified{Key: k, NotAfter: time.Now().Add(time.Hour), RepoCommit: "abc123", TCB: "up-to-date"}
+	if r.V21 {
+		v.KeyV21 = k
+	}
+	return v, nil
 }
 
 func TestSealedEndToEnd(t *testing.T) {
-	old := verifyReport
-	verifyReport = func(raw []byte, nonce string, _ aci.Policy) (*aci.Verified, error) {
-		var r struct{ Key, Nonce string }
-		json.Unmarshal(raw, &r)
-		if r.Nonce != nonce {
-			return nil, fmt.Errorf("stale report")
-		}
-		var k []byte
-		fmt.Sscanf(r.Key, "%x", &k)
-		return &aci.Verified{Key: k, NotAfter: time.Now().Add(time.Hour), RepoCommit: "abc123", TCB: "up-to-date"}, nil
-	}
-	t.Cleanup(func() { verifyReport = old })
+	fakeReports(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -132,7 +193,7 @@ func TestSealedEndToEnd(t *testing.T) {
 		if w.Code != 200 {
 			t.Fatalf("stream=%v: %d %s", stream, w.Code, w.Body)
 		}
-		if h := w.Header().Get("X-BitLLM-TEE"); !strings.HasPrefix(h, "verified;") || !strings.Contains(h, "build=abc123") || !strings.Contains(h, "tcb=up-to-date") || strings.Contains(h, "tools=") {
+		if h := w.Header().Get("X-BitLLM-TEE"); !strings.HasPrefix(h, "verified; e2ee=v2;") || !strings.Contains(h, "build=abc123") || !strings.Contains(h, "tcb=up-to-date") || strings.Contains(h, "tools=") {
 			t.Fatalf("stream=%v: X-BitLLM-TEE %q", stream, h)
 		}
 		out := w.Body.String()

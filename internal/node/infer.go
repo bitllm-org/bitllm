@@ -141,9 +141,10 @@ type inferReq struct {
 	// the first byte of the answer. Clients that read the 202 lines but not this
 	// way keep one fixed deadline, and leave this out.
 	Progress bool `json:"progress,omitempty"`
-	// Headers carries the E2EE v2 request headers of a request sealed to the
-	// server's TEE (internal/aci). Only those names pass; servers that predate
-	// it ignore the field, and the TEE then refuses the sealed body.
+	// Headers carries the E2EE request headers of a request sealed to the
+	// server's TEE (internal/aci): five for E2EE v2, six for v2.1. Only those
+	// names pass; servers that predate the field ignore it, and the TEE then
+	// refuses the sealed body.
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
@@ -152,11 +153,17 @@ type inferHdr struct {
 	Error    string `json:"error,omitempty"`
 	Position int    `json:"position,omitempty"` // 202: waiters ahead, 1 = next
 	ETA      int64  `json:"eta_ms,omitempty"`   // 202: rough wait, 0 when unknown
+	// MaxTokens, on a refusal, is the most new tokens this server gives per
+	// request. It comes with the refusal of a request sealed with E2EE v2.1
+	// that asks for more or names no limit: the server cannot lower the number
+	// in a sealed body, so the client does and asks again.
+	MaxTokens int `json:"max_tokens,omitempty"`
 }
 
 type peerError struct {
-	status int
-	msg    string
+	status    int
+	msg       string
+	maxTokens int // see inferHdr.MaxTokens
 }
 
 func (e *peerError) Error() string { return fmt.Sprintf("%d: %s", e.status, e.msg) }
@@ -384,10 +391,13 @@ func (n *Node) callUpstreamForPeer(ctx context.Context, path string, raw []byte,
 	if pe != nil {
 		return nil, false, pe
 	}
-	if pe := n.limitPeerRequest(path, body); pe != nil {
+	if sealedUnchanged(sealed) {
+		if pe := n.checkSealedBody(path, body); pe != nil {
+			return nil, false, pe
+		}
+	} else if _, _, pe := n.limitPeerRequest(path, body); pe != nil {
 		return nil, false, pe
-	}
-	if sealed != nil {
+	} else if sealed != nil {
 		// The TEE's own gateway must refuse to route the prompt to a
 		// provider it cannot verify, rather than fall back to a plain one.
 		body["provider"] = map[string]any{"aci_verified": true}
@@ -402,7 +412,7 @@ func (n *Node) callUpstreamForPeer(ctx context.Context, path string, raw []byte,
 func decodeRequest(raw []byte) (map[string]any, *peerError) {
 	var body map[string]any
 	if err := json.Unmarshal(raw, &body); err != nil || body == nil {
-		return nil, &peerError{400, "bad json"}
+		return nil, &peerError{status: 400, msg: "bad json"}
 	}
 	return body, nil
 }
@@ -412,13 +422,23 @@ func (n *Node) sendUpstream(ctx context.Context, path string, body map[string]an
 	model, _ := body["model"].(string)
 	up, ok := n.upstreamModel(model)
 	if !ok {
-		return nil, false, &peerError{404, fmt.Sprintf("model %q not served here", model)}
+		return nil, false, &peerError{status: 404, msg: fmt.Sprintf("model %q not served here", model)}
 	}
 	if sealed != nil && up != model {
 		// The model name is part of what each sealed field is bound to.
-		return nil, false, &peerError{500, fmt.Sprintf("this server renames %q, so sealed requests for it cannot open; its owner must share it under its own name", model)}
+		return nil, false, &peerError{status: 500, msg: fmt.Sprintf("this server renames %q, so sealed requests for it cannot open; its owner must share it under its own name", model)}
 	}
 	body["model"] = up
+	stream, _ := body["stream"].(bool)
+	if sealedUnchanged(sealed) {
+		// checkSealedBody found nothing this server would change, and nothing
+		// may be changed: the TEE checks a digest of the body.
+		resp, err := n.postUpstream(ctx, path, body, sealed)
+		if err != nil {
+			return nil, false, err
+		}
+		return resp, stream, nil
+	}
 	if defuses(path) {
 		defuseRequest(body)
 	}
@@ -428,7 +448,6 @@ func (n *Node) sendUpstream(ctx context.Context, path string, body map[string]an
 			log.Printf("dropped %d older image(s) from a %s request; the server takes %d", d, model, lim)
 		}
 	}
-	stream, _ := body["stream"].(bool)
 	if stream && path != "/messages" { // Anthropic streams always carry usage
 		so, _ := body["stream_options"].(map[string]any)
 		if so == nil {
@@ -478,7 +497,7 @@ func (n *Node) postUpstream(ctx context.Context, path string, body map[string]an
 			n.upstreamDown("no response in time")
 		}
 		cancel()
-		return nil, &peerError{502, "upstream: " + err.Error()}
+		return nil, &peerError{status: 502, msg: "upstream: " + err.Error()}
 	}
 	first := max(n.timers.upstreamStall, n.cfg.UpstreamTimeout)
 	resp.Body = &stallBody{ReadCloser: resp.Body, first: first, wait: n.timers.upstreamStall, cancel: cancel, fired: func() {
@@ -488,7 +507,7 @@ func (n *Node) postUpstream(ctx context.Context, path string, body map[string]an
 	if resp.StatusCode != 200 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		resp.Body.Close()
-		return nil, &peerError{resp.StatusCode, string(msg)}
+		return nil, &peerError{status: resp.StatusCode, msg: string(msg)}
 	}
 	return resp, nil
 }
@@ -575,25 +594,115 @@ func defuseBody(raw []byte) []byte {
 // clamp keeps a peer from asking for more than one bounded answer: one
 // choice, and at most MaxTokens new tokens (set when the client gave none,
 // except on legacy /completions whose servers default to a short answer).
-func (n *Node) clamp(path string, body map[string]any) {
-	delete(body, "n")
-	delete(body, "best_of")
-	if n.cfg.MaxTokens <= 0 {
-		return
+func (n *Node) clamp(path string, body map[string]any) bool {
+	return clampTokens(path, body, n.cfg.MaxTokens)
+}
+
+// clampTokens is clamp for a limit of new tokens (0: none). It reports whether
+// it changed the body.
+func clampTokens(path string, body map[string]any, limit int) (changed bool) {
+	for _, k := range []string{"n", "best_of"} {
+		if _, ok := body[k]; ok {
+			delete(body, k)
+			changed = true
+		}
 	}
-	limit := float64(n.cfg.MaxTokens)
+	if limit <= 0 {
+		return changed
+	}
 	set := false
 	for _, k := range []string{"max_tokens", "max_completion_tokens"} {
-		if v, ok := body[k].(float64); ok {
-			body[k] = min(v, limit)
+		v, has := body[k]
+		if f, ok := jsonNumber(v); ok {
+			if f > float64(limit) {
+				body[k], changed = float64(limit), true
+			}
 			set = true
-		} else {
+		} else if has {
 			delete(body, k)
+			changed = true
 		}
 	}
 	if !set && path != "/completions" {
-		body["max_tokens"] = limit
+		body["max_tokens"], changed = float64(limit), true
 	}
+	return changed
+}
+
+// jsonNumber reads a decoded JSON number, whichever way it was decoded.
+func jsonNumber(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case json.Number:
+		f, err := x.Float64()
+		return f, err == nil
+	}
+	return 0, false
+}
+
+// sealedUnchanged reports whether a request with these E2EE headers must reach
+// the TEE as its client sent it. E2EE v2.1 seals a digest of the whole body
+// with the request (internal/aci), so a server can refuse such a request and
+// cannot change it: the TEE would refuse the changed one.
+func sealedUnchanged(sealed map[string]string) bool {
+	return sealed["X-E2EE-Version"] == "2.1"
+}
+
+// aciVerified is the one provider preference a sealed request carries: the
+// TEE's gateway may hand the prompt only to a provider it has verified. Under
+// E2EE v2 the server adds it. Under v2.1 the client does, and the body digest
+// keeps a server from taking it out.
+func aciVerified() map[string]any { return map[string]any{"aci_verified": true} }
+
+// overTokenLimit refuses a sealed request that asks for more than one answer
+// within this server's token limit, and names the limit.
+func (n *Node) overTokenLimit() *peerError {
+	limit := "one answer per request"
+	if n.cfg.MaxTokens > 0 {
+		limit = fmt.Sprintf("one answer of at most %d new tokens per request", n.cfg.MaxTokens)
+	}
+	return &peerError{status: 400, maxTokens: n.cfg.MaxTokens,
+		msg: "this server gives " + limit + "; a request sealed with E2EE v2.1 cannot be changed on the way: set max_tokens within that, and leave out n and best_of"}
+}
+
+// checkSealedBody is what a server does to a request it must pass on unchanged
+// (sealedUnchanged): everything it would otherwise fix in a peer's request, it
+// checks instead, and refuses the request if anything would change. The client
+// applies the same rules before it seals (prepareSealed), so its requests pass.
+func (n *Node) checkSealedBody(path string, body map[string]any) *peerError {
+	const why = "; a request sealed with E2EE v2.1 cannot be changed on the way"
+	provider, has := body["provider"]
+	if has {
+		if p, ok := provider.(map[string]any); !ok || len(p) != 1 || p["aci_verified"] != true {
+			return &peerError{status: 400, msg: "a sealed request may carry no provider preference but aci_verified"}
+		}
+		delete(body, "provider") // not a field peers may send otherwise
+	}
+	dropped, replaced, pe := n.limitPeerRequest(path, body)
+	if pe != nil {
+		return pe
+	}
+	if has {
+		body["provider"] = provider
+	}
+	if len(dropped) > 0 {
+		return &peerError{status: 400, msg: "this server does not pass on the request field(s) " + fieldNames(dropped) + why + ": leave them out"}
+	}
+	if replaced > 0 {
+		return &peerError{status: 400, msg: "this server takes only text and inline images" + why}
+	}
+	if n.clamp(path, body) {
+		return n.overTokenLimit()
+	}
+	if stream, _ := body["stream"].(bool); stream {
+		// The answer's text is sealed, so its usage report is all this
+		// server has to count the tokens by.
+		if so, _ := body["stream_options"].(map[string]any); so["include_usage"] != true {
+			return &peerError{status: 400, msg: "a sealed streamed request must ask for usage (stream_options.include_usage)" + why}
+		}
+	}
+	return nil
 }
 
 // handleInfer serves one inference request from a peer.
@@ -661,6 +770,27 @@ func (n *Node) handleInfer(s network.Stream) {
 	}
 	if !n.cfg.E2EEOnly {
 		sealed = nil // our server does not open sealed requests; pass nothing on
+	}
+	if sealedUnchanged(sealed) && n.cfg.MaxTokens > 0 {
+		// Said now, before the request waits for a slot: a client that does
+		// not know this server's limit yet learns it from this refusal and
+		// asks again. checkSealedBody makes the same check, in full, later.
+		var asked struct {
+			MaxTokens           *float64 `json:"max_tokens"`
+			MaxCompletionTokens *float64 `json:"max_completion_tokens"`
+		}
+		if json.Unmarshal(req.Body, &asked) == nil {
+			most, named := 0.0, false
+			for _, v := range []*float64{asked.MaxTokens, asked.MaxCompletionTokens} {
+				if v != nil {
+					most, named = max(most, *v), true
+				}
+			}
+			if !named || most > float64(n.cfg.MaxTokens) {
+				out.replyErr(n.overTokenLimit())
+				return
+			}
+		}
 	}
 	go out.watch(ctx, n.timers.gonePoll)
 	// What the request may cost at most, reserved against the daily quota
@@ -778,7 +908,7 @@ func (n *Node) handleInfer(s network.Stream) {
 			// before it sends anything gives an error, not an empty answer.
 			first := bufio.NewReaderSize(resp.Body, 64<<10)
 			if _, err := first.Peek(1); err != nil {
-				pe = &peerError{502, msgUpstream}
+				pe = &peerError{status: 502, msg: msgUpstream}
 			}
 			answer = first
 		}
@@ -787,7 +917,7 @@ func (n *Node) handleInfer(s network.Stream) {
 	req.Body = nil // a long generation does not need it
 	if pe != nil {
 		promptFloor = ctx.Err() != nil // the peer left while our server worked
-		reply(pe.status, pe.msg)
+		out.replyErr(pe)
 		return
 	}
 	reply(200, "")
@@ -912,7 +1042,7 @@ func (n *Node) inferSealed(ctx context.Context, p peer.ID, path string, body []b
 		}
 	}
 	if hdr.Status != 200 {
-		return false, &peerError{hdr.Status, cleanPeerText(hdr.Error, maxPeerText)}
+		return false, &peerError{status: hdr.Status, msg: cleanPeerText(hdr.Error, maxPeerText), maxTokens: max(hdr.MaxTokens, 0)}
 	}
 	in.stall = peerStall
 	var m meter

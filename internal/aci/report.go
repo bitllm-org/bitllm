@@ -56,12 +56,25 @@ type keyset struct {
 
 // Verified is what a report proved: the TEE that holds Key, until NotAfter.
 type Verified struct {
-	Digest      string    // workload keyset digest
-	NotAfter    time.Time // keyset expiry
-	Key         []byte    // X25519 E2EE public key of the workload
-	ComposeHash string    // measured sha256 of the app compose
-	RepoCommit  string    // source commit the service names
-	TCB         string    // TCBUpToDate or TCBUnchecked once CheckTCB ran, else empty
+	Digest   string    // workload keyset digest
+	NotAfter time.Time // keyset expiry
+	Key      []byte    // X25519 E2EE v2 public key of the workload, if it lists one
+	// KeyV21 is the workload's E2EE v2.1 key, nil when its keyset lists none.
+	// The keyset is what the quote covers, so nobody on the way can take this
+	// key out of a report: when it is there, every request is sealed with
+	// v2.1 and none ever falls back to v2 (spec/e2ee-v2.md §10.1).
+	KeyV21      []byte
+	ComposeHash string // measured sha256 of the app compose
+	RepoCommit  string // source commit the service names
+	TCB         string // TCBUpToDate or TCBUnchecked once CheckTCB ran, else empty
+}
+
+// E2EE names the encryption a request to this workload gets: "v2.1" or "v2".
+func (v *Verified) E2EE() string {
+	if v.KeyV21 != nil {
+		return "v2.1"
+	}
+	return "v2"
 }
 
 // Measurements are one accepted TEE build: the dstack OS image (MRTD, RTMR1,
@@ -307,6 +320,31 @@ func Verify(raw []byte, nonce string, now time.Time, pol Policy) (*Verified, err
 	if notAfter.After(now.Add(400 * 24 * time.Hour)) {
 		return nil, errors.New("aci: keyset expiry implausibly far")
 	}
+	out := &Verified{Digest: digest, NotAfter: notAfter, ComposeHash: compose, RepoCommit: r.Attestation.Source.RepoCommit}
+	for _, k := range ks.E2EE {
+		into := &out.Key
+		switch k.Algo {
+		case AlgoX25519:
+		case AlgoX25519V21:
+			into = &out.KeyV21
+		default:
+			continue
+		}
+		if *into != nil {
+			continue // the first key of a suite is the one used
+		}
+		key, err := hex.DecodeString(trim0x(k.PublicKey))
+		if err != nil || len(key) != 32 {
+			return nil, errors.New("aci: bad X25519 key in keyset")
+		}
+		*into = key
+	}
+	if out.KeyV21 != nil {
+		// The keyset says the workload takes E2EE v2.1, and the quote covers
+		// the keyset. What service_capabilities says is not covered, so it is
+		// not asked.
+		return out, nil
+	}
 	v2 := false
 	for _, v := range r.Capabilities.E2EEVersions {
 		v2 = v2 || v == "2"
@@ -314,18 +352,10 @@ func Verify(raw []byte, nonce string, now time.Time, pol Policy) (*Verified, err
 	if !v2 {
 		return nil, errors.New("aci: service does not offer E2EE v2")
 	}
-	for _, k := range ks.E2EE {
-		if k.Algo != AlgoX25519 {
-			continue
-		}
-		key, err := hex.DecodeString(trim0x(k.PublicKey))
-		if err != nil || len(key) != 32 {
-			return nil, errors.New("aci: bad X25519 key in keyset")
-		}
-		return &Verified{Digest: digest, NotAfter: notAfter, Key: key, ComposeHash: compose,
-			RepoCommit: r.Attestation.Source.RepoCommit}, nil
+	if out.Key == nil {
+		return nil, errors.New("aci: keyset has no X25519 E2EE key")
 	}
-	return nil, errors.New("aci: keyset has no X25519 E2EE key")
+	return out, nil
 }
 
 // verifyQuote checks a quote's signature chain to Intel's root. Tests stand in

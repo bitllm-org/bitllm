@@ -26,16 +26,7 @@ const labModel = "acme/private-1"
 // fakeReports makes verifyReport accept the reports of teeUpstream.
 func fakeReports(t *testing.T) {
 	old := verifyReport
-	verifyReport = func(raw []byte, nonce string, _ aci.Policy) (*aci.Verified, error) {
-		var r struct{ Key, Nonce string }
-		json.Unmarshal(raw, &r)
-		if r.Nonce != nonce {
-			return nil, fmt.Errorf("stale report")
-		}
-		var k []byte
-		fmt.Sscanf(r.Key, "%x", &k)
-		return &aci.Verified{Key: k, NotAfter: time.Now().Add(time.Hour), RepoCommit: "abc123", TCB: "up-to-date"}, nil
-	}
+	verifyReport = func(raw []byte, nonce string, _ aci.Policy) (*aci.Verified, error) { return fakeReport(raw, nonce) }
 	t.Cleanup(func() { verifyReport = old })
 }
 

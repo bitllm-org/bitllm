@@ -185,7 +185,12 @@ func (w *peerWriter) Write(b []byte) (int, error) {
 }
 
 func (w *peerWriter) reply(status int, msg string) {
-	b, _ := json.Marshal(inferHdr{Status: status, Error: msg})
+	w.replyErr(&peerError{status: status, msg: msg})
+}
+
+// replyErr answers with pe, and with the token limit it names, if any.
+func (w *peerWriter) replyErr(pe *peerError) {
+	b, _ := json.Marshal(inferHdr{Status: pe.status, Error: pe.msg, MaxTokens: pe.maxTokens})
 	w.Write(append(b, '\n'))
 }
 
@@ -291,9 +296,9 @@ var peerFields = map[string]map[string]bool{
 }
 
 // limitPeerRequest cuts a decoded request from a peer down to what peerFields
-// allows and to inline images only. An answer other than nil is the refusal.
-func (n *Node) limitPeerRequest(path string, body map[string]any) *peerError {
-	var dropped []string
+// allows and to inline images only, and returns the fields it dropped and how
+// many attachments it replaced. An answer other than nil is the refusal.
+func (n *Node) limitPeerRequest(path string, body map[string]any) (dropped []string, replaced int, pe *peerError) {
 	for k := range body {
 		if !peerFields[path][k] && !slices.Contains(n.cfg.PeerFields, k) {
 			dropped = append(dropped, k)
@@ -301,10 +306,9 @@ func (n *Node) limitPeerRequest(path string, body map[string]any) *peerError {
 		}
 	}
 	dropped = append(dropped, limitTemplateKwargs(body)...)
-	replaced := 0
 	if path == "/completions" {
 		if !onePrompt(body["prompt"]) {
-			return &peerError{400, msgOnePrompt}
+			return nil, 0, &peerError{status: 400, msg: msgOnePrompt}
 		}
 	} else {
 		msgs, _ := body["messages"].([]any)
@@ -326,7 +330,7 @@ func (n *Node) limitPeerRequest(path string, body map[string]any) *peerError {
 		log.Printf("peer request to %s: dropped %d field(s) %s, replaced %d attachment(s)",
 			path, len(dropped), fieldNames(dropped), replaced)
 	}
-	return nil
+	return dropped, replaced, nil
 }
 
 // fieldNames is a capped, quoted list for the log: the names come from a peer.
@@ -373,7 +377,7 @@ func limitTemplateKwargs(body map[string]any) []string {
 
 func scalarKwarg(v any) bool {
 	switch x := v.(type) {
-	case bool, float64:
+	case bool, float64, json.Number:
 		return true
 	case string:
 		return len(x) <= maxKwargText
@@ -554,9 +558,9 @@ func peerFacing(path string, from peer.ID, pe *peerError) *peerError {
 	log.Printf("%s for peer %s failed: %d %q", path, from, pe.status, detail)
 	switch {
 	case pe.status < 400, pe.status >= 500, pe.status == 401, pe.status == 403, pe.status == 407:
-		return &peerError{502, msgUpstream}
+		return &peerError{status: 502, msg: msgUpstream}
 	}
-	return &peerError{pe.status, cleanUpstreamMsg(pe.msg)}
+	return &peerError{status: pe.status, msg: cleanUpstreamMsg(pe.msg)}
 }
 
 // knownPeer reports whether remote is a node this server would serve as a member:

@@ -6,41 +6,82 @@ import (
 	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// AlgoX25519 is the E2EE v2 suite this package speaks (spec/e2ee-v2.md §4).
-const AlgoX25519 = "x25519-aes-256-gcm-hkdf-sha256"
+// The E2EE suites this package speaks (spec/e2ee-v2.md §4 and §10.1). Both are
+// X25519, HKDF-SHA256 and AES-256-GCM. A workload that lists a key under the
+// second one takes E2EE v2.1, and a client that sees it there uses nothing
+// else for that workload.
+const (
+	AlgoX25519    = "x25519-aes-256-gcm-hkdf-sha256"
+	AlgoX25519V21 = "x25519-aes-256-gcm-hkdf-sha256-v2.1"
+)
 
-const hkdfInfo = "aci.e2ee.v2.x25519"
+// HKDF labels (spec §4, §10.4) and the member that carries a v2.1 answer's MAC.
+const (
+	infoV2     = "aci.e2ee.v2.x25519"
+	infoField  = "aci.e2ee.v2.1.x25519"
+	infoReqKey = "aci.e2ee.v2.1.x25519.request-key"
+	infoMAC    = "aci.e2ee.v2.1.response-mac"
+	macMember  = "e2ee_mac"
+)
+
+// HeaderRequestKey is the sixth request header, which only E2EE v2.1 sends: the
+// request secret and a digest of the body, sealed to the workload key.
+const HeaderRequestKey = "X-E2EE-Request-Key"
+
+// requestKeyHex is the length of a sealed request key in hex: a 32-byte
+// ephemeral key, a 12-byte nonce, the 64 bytes it carries and a 16-byte tag.
+const requestKeyHex = 2 * (32 + 12 + 64 + 16)
 
 // Session seals one request to a verified workload key and opens its answer.
-// Use a new Session for every request: its nonce and client key are single use.
+// Use a new Session for every request: its nonce, client key and request
+// secret are single use.
 type Session struct {
-	model   string
-	nonce   string
-	ts      int64
-	service *ecdh.PublicKey
-	client  *ecdh.PrivateKey
-	keyHex  string
-	// E2EE v2 seals message contents only. offersTools is whether the request
-	// gave the model tools: without them, a tool call in the answer did not
-	// come from the model. toolsInClear is whether anything about tools went
-	// out readable, definitions or earlier tool calls.
+	model  string
+	nonce  string
+	ts     int64
+	peer   *ecdh.PublicKey  // the key fields are sealed to: the workload's here, the client's in the TEE
+	client *ecdh.PrivateKey // opens the answer
+	keyHex string           // X-Model-Pub-Key
+	// offersTools is whether the request gave the model tools: under v2,
+	// without them, a tool call in the answer did not come from the model.
+	// toolsInClear is whether anything about tools went out readable.
 	offersTools, toolsInClear bool
+
+	// E2EE v2.1 (spec §10).
+	v21    bool
+	secret []byte // the request secret: mixed into every field key, and the MAC key's source
+	macKey []byte
+	reqKey string // X-E2EE-Request-Key, once SealChat made it
+	stream bool   // the request asked for a stream
+	id     *string
+	// fixed, in tests, gives the ephemeral key and AES-GCM nonce of the next
+	// field, so the spec's vectors can be reproduced.
+	fixed func() (*ecdh.PrivateKey, []byte)
 }
 
-// NewSession starts a request for model, sealed to the workload key v proved.
+// NewSession starts a request for model, sealed to the workload key v proved:
+// with E2EE v2.1 when the workload's keyset lists a v2.1 key, with v2 only
+// when it lists none (spec §10.1).
 func NewSession(v *Verified, model string, now time.Time) (*Session, error) {
-	service, err := ecdh.X25519().NewPublicKey(v.Key)
+	key := v.Key
+	if v.KeyV21 != nil {
+		key = v.KeyV21
+	}
+	service, err := ecdh.X25519().NewPublicKey(key)
 	if err != nil {
 		return nil, err
 	}
@@ -50,36 +91,140 @@ func NewSession(v *Verified, model string, now time.Time) (*Session, error) {
 	}
 	n := make([]byte, 32)
 	rand.Read(n)
-	return &Session{model: model, nonce: hex.EncodeToString(n), ts: now.Unix(),
-		service: service, client: client, keyHex: hex.EncodeToString(v.Key)}, nil
+	s := &Session{model: model, nonce: hex.EncodeToString(n), ts: now.Unix(),
+		peer: service, client: client, keyHex: hex.EncodeToString(key)}
+	if v.KeyV21 != nil {
+		secret := make([]byte, 32)
+		rand.Read(secret)
+		if err := s.useSecret(secret); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
-// Headers are the five E2EE v2 request headers (spec/e2ee-v2.md §3.1).
+// useSecret makes s a v2.1 session with this request secret.
+func (s *Session) useSecret(secret []byte) error {
+	mac, err := hkdf.Key(sha256.New, secret, nil, infoMAC, 32)
+	if err != nil {
+		return err
+	}
+	s.v21, s.secret, s.macKey = true, secret, mac
+	return nil
+}
+
+// Version is the E2EE version of this session: "2" or "2.1".
+func (s *Session) Version() string {
+	if s.v21 {
+		return "2.1"
+	}
+	return "2"
+}
+
+func (s *Session) algo() string {
+	if s.v21 {
+		return AlgoX25519V21
+	}
+	return AlgoX25519
+}
+
+// Headers are the E2EE request headers (spec §3.1): five for v2, and the
+// sealed request key as a sixth for v2.1 (§10.2), which exists once SealChat
+// ran.
 func (s *Session) Headers() map[string]string {
-	return map[string]string{
-		"X-E2EE-Version":   "2",
+	h := map[string]string{
+		"X-E2EE-Version":   s.Version(),
 		"X-Client-Pub-Key": hex.EncodeToString(s.client.PublicKey().Bytes()),
 		"X-Model-Pub-Key":  s.keyHex,
 		"X-E2EE-Nonce":     s.nonce,
 		"X-E2EE-Timestamp": strconv.FormatInt(s.ts, 10),
 	}
+	if s.v21 {
+		h[HeaderRequestKey] = s.reqKey
+	}
+	return h
 }
 
-// HeaderNames are the request headers a relaying node passes on.
+// HeaderNames are the request headers of E2EE v2.
 var HeaderNames = []string{"X-E2EE-Version", "X-Client-Pub-Key", "X-Model-Pub-Key", "X-E2EE-Nonce", "X-E2EE-Timestamp"}
 
-func (s *Session) aad(purpose, id, field string) []byte {
-	m := map[string]any{"purpose": purpose, "algo": AlgoX25519, "model": s.model,
+// RequestHeaders picks the E2EE headers out of what a peer sent, for a node
+// that passes a sealed request on: the five of v2, or the six of v2.1. It
+// returns nil unless every header of that version is there and looks right.
+// A v2 request that carries a request key is refused, as the TEE would
+// (spec §10.2): its sender expects a protection v2 does not give.
+func RequestHeaders(h map[string]string) map[string]string {
+	names := HeaderNames
+	switch h["X-E2EE-Version"] {
+	case "2":
+		if _, has := h[HeaderRequestKey]; has {
+			return nil
+		}
+	case "2.1":
+		names = append(append([]string{}, HeaderNames...), HeaderRequestKey)
+	default:
+		return nil
+	}
+	out := make(map[string]string, len(names))
+	for _, k := range names {
+		v, ok := h[k]
+		if !ok || !ValidHeaderValue(k, v) {
+			return nil
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// ValidHeaderValue reports whether v is a plausible value of the E2EE request
+// header name: a version this package knows, a key in hex, 64 hex characters
+// of nonce, a time in digits, or a sealed request key at its one length.
+func ValidHeaderValue(name, v string) bool {
+	isHex := func(s string) bool {
+		return s != "" && strings.IndexFunc(s, func(r rune) bool {
+			return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F')
+		}) < 0
+	}
+	switch name {
+	case "X-E2EE-Version":
+		return v == "2" || v == "2.1"
+	case "X-Client-Pub-Key", "X-Model-Pub-Key":
+		return len(v) <= 200 && isHex(trim0x(v))
+	case "X-E2EE-Nonce":
+		return len(v) == 64 && isHex(v)
+	case "X-E2EE-Timestamp":
+		return v != "" && len(v) <= 20 && strings.Trim(v, "0123456789") == ""
+	case HeaderRequestKey:
+		return len(v) == requestKeyHex && isHex(v)
+	}
+	return false
+}
+
+// fieldAAD is the associated data of one sealed field (spec §6, §10.5).
+func (s *Session) fieldAAD(response bool, id, field string) []byte {
+	m := map[string]any{"purpose": "aci.e2ee.request.v2", "algo": s.algo(), "model": s.model,
 		"field": field, "nonce": s.nonce, "ts": s.ts}
-	if purpose == "aci.e2ee.response.v2" {
-		m["id"] = id
+	if response {
+		m["purpose"], m["id"] = "aci.e2ee.response.v2", id
+	}
+	if s.v21 {
+		m["purpose"] = m["purpose"].(string) + ".1"
 	}
 	b, _ := canonical(m)
 	return b
 }
 
-func gcm(shared []byte) (cipher.AEAD, error) {
-	key, err := hkdf.Key(sha256.New, shared, nil, hkdfInfo, 32)
+// fieldKDF is what the HKDF step of a field takes besides the shared secret:
+// under v2.1 the request secret as salt, so that no field opens without it.
+func (s *Session) fieldKDF() (salt []byte, info string) {
+	if s.v21 {
+		return s.secret, infoField
+	}
+	return nil, infoV2
+}
+
+func aead(shared, salt []byte, info string) (cipher.AEAD, error) {
+	key, err := hkdf.Key(sha256.New, shared, salt, info, 32)
 	if err != nil {
 		return nil, err
 	}
@@ -90,61 +235,97 @@ func gcm(shared []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-func (s *Session) seal(field string, plain []byte) (string, error) {
-	eph, err := ecdh.X25519().GenerateKey(rand.Reader)
+// sealTo encrypts plain to a public key in the wire form of spec §4: the hex
+// of ephemeral key, nonce, ciphertext and tag. Every call uses a new ephemeral
+// key and nonce.
+func sealTo(to *ecdh.PublicKey, salt []byte, info string, plain, aad []byte, fixed func() (*ecdh.PrivateKey, []byte)) (string, error) {
+	var eph *ecdh.PrivateKey
+	nonce := make([]byte, 12)
+	if fixed != nil {
+		eph, nonce = fixed()
+	} else {
+		var err error
+		if eph, err = ecdh.X25519().GenerateKey(rand.Reader); err != nil {
+			return "", err
+		}
+		rand.Read(nonce)
+	}
+	shared, err := eph.ECDH(to)
 	if err != nil {
 		return "", err
 	}
-	shared, err := eph.ECDH(s.service)
+	a, err := aead(shared, salt, info)
 	if err != nil {
 		return "", err
 	}
-	a, err := gcm(shared)
-	if err != nil {
-		return "", err
-	}
-	nonce := make([]byte, a.NonceSize())
-	rand.Read(nonce)
 	out := append(eph.PublicKey().Bytes(), nonce...)
-	out = a.Seal(out, nonce, plain, s.aad("aci.e2ee.request.v2", "", field))
-	return hex.EncodeToString(out), nil
+	return hex.EncodeToString(a.Seal(out, nonce, plain, aad)), nil
 }
 
-func (s *Session) open(id, field, ct string) (string, error) {
+var errNotSealed = errors.New("not sealed")
+
+// openWith decrypts what sealTo made. errNotSealed is a value that is no
+// ciphertext at all.
+func openWith(key *ecdh.PrivateKey, salt []byte, info, ct string, aad []byte) ([]byte, error) {
 	b, err := hex.DecodeString(trim0x(ct))
 	if err != nil || len(b) < 32+12+16 {
-		return "", fmt.Errorf("aci: %s is not sealed", field)
+		return nil, errNotSealed
 	}
 	eph, err := ecdh.X25519().NewPublicKey(b[:32])
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	shared, err := s.client.ECDH(eph)
+	shared, err := key.ECDH(eph)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	a, err := gcm(shared)
+	a, err := aead(shared, salt, info)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	plain, err := a.Open(nil, b[32:44], b[44:], s.aad("aci.e2ee.response.v2", id, field))
+	return a.Open(nil, b[32:44], b[44:], aad)
+}
+
+func (s *Session) seal(field string, plain []byte) (string, error) {
+	salt, info := s.fieldKDF()
+	return sealTo(s.peer, salt, info, plain, s.fieldAAD(false, "", field), s.fixed)
+}
+
+func (s *Session) open(id, field, ct string) (string, error) {
+	salt, info := s.fieldKDF()
+	plain, err := openWith(s.client, salt, info, ct, s.fieldAAD(true, id, field))
+	if err == errNotSealed {
+		return "", fmt.Errorf("aci: %s is not sealed", field)
+	}
 	if err != nil {
 		return "", fmt.Errorf("aci: %s does not open", field)
 	}
 	return string(plain), nil
 }
 
-// SealChat encrypts every message content of a decoded chat completions
-// request in place (spec/e2ee-v2.md §5): a string content as itself, a
-// structured one as its compact JSON. Tool call arguments and tool
-// definitions are not covered by E2EE v2 and stay readable: ToolsInClear
-// says whether the request had any.
+// SealChat encrypts a decoded chat completions request in place. After it the
+// body must go out as it is.
+//
+// Under E2EE v2 (spec §5) that is every message content: a string as itself, a
+// structured one as its compact JSON. Tool definitions and tool calls stay
+// readable.
+//
+// Under E2EE v2.1 (spec §10.3, §10.5) it is every message content, as the JSON
+// encoding of its value, every reasoning text, and the arguments of every tool
+// call. A digest of the whole body is then sealed to the workload with the
+// request secret, so nothing in the body can be changed on the way, readable
+// or not. Tool definitions and the names of tool calls stay readable.
+//
+// ToolsInClear says whether the request had anything of tools left readable.
 func (s *Session) SealChat(body map[string]any) error {
 	if m, _ := body["model"].(string); m != s.model {
 		return errors.New("aci: request model differs from the session's")
 	}
 	s.offersTools = present(body["tools"]) || present(body["functions"])
 	s.toolsInClear = s.offersTools
+	if s.v21 {
+		return s.sealChat21(body)
+	}
 	msgs, _ := body["messages"].([]any)
 	sealed := 0
 	for i, m := range msgs {
@@ -160,13 +341,11 @@ func (s *Session) SealChat(body map[string]any) error {
 		case string:
 			plain = []byte(c)
 		case []any:
-			var b bytes.Buffer
-			e := json.NewEncoder(&b)
-			e.SetEscapeHTML(false)
-			if err := e.Encode(c); err != nil {
+			b, err := compact(c)
+			if err != nil {
 				return err
 			}
-			plain = bytes.TrimSuffix(b.Bytes(), []byte("\n"))
+			plain = b
 		default:
 			continue
 		}
@@ -183,10 +362,176 @@ func (s *Session) SealChat(body map[string]any) error {
 	return nil
 }
 
-// ToolsInClear reports whether the sealed request carried tool definitions or
-// earlier tool calls. E2EE v2 leaves those readable to the peer that passes
-// the request to the TEE, and the tool calls in the answer are not
-// authenticated.
+// location is one place a sealed value sits: holder[key], at a field path.
+// asJSON marks a value whose plaintext is the JSON encoding of the value
+// rather than the string itself.
+type location struct {
+	holder map[string]any
+	key    string
+	path   string
+	asJSON bool
+}
+
+// entryIndex is the path index of an array entry: its "index" member when
+// that is a non-negative safe integer by value, so 1.0 is 1, else its
+// position (spec §10.5).
+func entryIndex(entry map[string]any, pos int) string {
+	var f float64
+	switch x := entry["index"].(type) {
+	case json.Number:
+		v, err := strconv.ParseFloat(string(x), 64)
+		if err != nil {
+			return strconv.Itoa(pos)
+		}
+		f = v
+	case float64:
+		f = x
+	default:
+		return strconv.Itoa(pos)
+	}
+	if f < 0 || f > maxSafe || f != math.Trunc(f) {
+		return strconv.Itoa(pos)
+	}
+	return strconv.FormatUint(uint64(f), 10)
+}
+
+// toolCallLocations lists the arguments of the tool calls in a message or a
+// delta, which sits at prefix.
+func toolCallLocations(turn map[string]any, prefix string) ([]location, error) {
+	if turn["tool_calls"] == nil {
+		return nil, nil
+	}
+	calls, ok := turn["tool_calls"].([]any)
+	if !ok {
+		return nil, fmt.Errorf("aci: %s.tool_calls is not a list", prefix)
+	}
+	var out []location
+	for pos, c := range calls {
+		call, _ := c.(map[string]any)
+		fn, ok := call["function"].(map[string]any)
+		if !ok {
+			continue
+		}
+		out = append(out, location{fn, "arguments",
+			prefix + ".tool_calls." + entryIndex(call, pos) + ".function.arguments", false})
+	}
+	return out, nil
+}
+
+// requestLocations lists what E2EE v2.1 seals in a chat request (spec §5,
+// §10.5), with whole message contents.
+func requestLocations(body map[string]any) ([]location, error) {
+	msgs, ok := body["messages"].([]any)
+	if !ok {
+		return nil, errors.New("aci: the request has no list of messages")
+	}
+	var out []location
+	for i, m := range msgs {
+		msg, ok := m.(map[string]any)
+		if !ok {
+			continue
+		}
+		prefix := "messages." + strconv.Itoa(i)
+		out = append(out,
+			location{msg, "content", prefix + ".content", true},
+			location{msg, "reasoning", prefix + ".reasoning", false},
+			location{msg, "reasoning_content", prefix + ".reasoning_content", false})
+		calls, err := toolCallLocations(msg, prefix)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, calls...)
+	}
+	return out, nil
+}
+
+func (s *Session) sealChat21(body map[string]any) error {
+	// What v2.1 does not seal and a request can still carry (spec §10.5,
+	// §10.8). A predicted output is the user's own text, and a legacy
+	// function call carries arguments: neither may go out readable.
+	if present(body["prediction"]) {
+		return errors.New("aci: a predicted output (prediction) is not sealed by E2EE v2.1; leave it out")
+	}
+	s.stream, _ = body["stream"].(bool)
+	locs, err := requestLocations(body)
+	if err != nil {
+		return err
+	}
+	for _, m := range body["messages"].([]any) {
+		msg, _ := m.(map[string]any)
+		if present(msg["function_call"]) {
+			return errors.New("aci: a legacy function_call is not sealed by E2EE v2.1; send it as tool_calls")
+		}
+		if present(msg["tool_calls"]) {
+			s.toolsInClear = true // their names
+		}
+	}
+	sealed := 0
+	for _, l := range locs {
+		var plain []byte
+		switch v := l.holder[l.key].(type) {
+		case nil:
+			continue
+		case string:
+			plain = []byte(v)
+			if l.asJSON {
+				plain, err = compact(v)
+			}
+		case []any:
+			if !l.asJSON {
+				return fmt.Errorf("aci: %s is not text, so it cannot be sealed", l.path)
+			}
+			plain, err = compact(v)
+		default:
+			return fmt.Errorf("aci: %s is not text, so it cannot be sealed", l.path)
+		}
+		if err != nil {
+			return err
+		}
+		ct, err := s.seal(l.path, plain)
+		if err != nil {
+			return err
+		}
+		l.holder[l.key] = ct
+		sealed++
+	}
+	if sealed == 0 {
+		return errors.New("aci: nothing to seal in this request")
+	}
+	// The request key: the secret and a digest of the body as it now is,
+	// sealed to the workload and bound to the client key the answer is
+	// sealed to (spec §10.3).
+	if err := safeNumbers(body); err != nil {
+		return fmt.Errorf("aci: this request cannot be sealed: %w", err)
+	}
+	jcs, err := canonical(body)
+	if err != nil {
+		return fmt.Errorf("aci: this request cannot be sealed: %w", err)
+	}
+	digest := sha256.Sum256(jcs)
+	s.reqKey, err = sealTo(s.peer, nil, infoReqKey, append(append([]byte{}, s.secret...), digest[:]...), s.requestKeyAAD(), s.fixed)
+	return err
+}
+
+func (s *Session) requestKeyAAD() []byte {
+	b, _ := canonical(map[string]any{"purpose": "aci.e2ee.request-key.v2.1", "algo": AlgoX25519V21, "model": s.model,
+		"client_pub_key": s.clientKeyHex(), "nonce": s.nonce, "ts": s.ts})
+	return b
+}
+
+// clientKeyHex is the key answers are sealed to, as X-Client-Pub-Key names it.
+func (s *Session) clientKeyHex() string {
+	if s.client != nil {
+		return hex.EncodeToString(s.client.PublicKey().Bytes())
+	}
+	return hex.EncodeToString(s.peer.Bytes()) // in the TEE
+}
+
+// ToolsInClear reports whether the sealed request left anything of tools
+// readable to the peer that passes it to the TEE. Under E2EE v2 that is tool
+// definitions and earlier tool calls whole, and the tool calls in the answer
+// are not authenticated. Under v2.1 it is tool definitions and the names of
+// tool calls: their arguments are sealed, and nothing can be changed.
 func (s *Session) ToolsInClear() bool { return s.toolsInClear }
 
 // present reports whether a decoded JSON value holds anything. Null, an empty
@@ -214,19 +559,26 @@ var choiceFields = map[string][]string{
 
 // OpenChat decrypts a chat completion, or one streamed chunk of it, in place.
 //
-// What this checks is that the answer's text crossed the relay unreadable. A
-// content field in the clear is refused, since whoever passed it on could read
-// it. So is a member whose name differs from a content field's or a tool
-// call's only in case, or content that is not a string: a client that reads
-// names loosely (Go's decoder does) would take those for the answer. A tool
-// call is refused when the request offered no tools.
+// Under E2EE v2.1 it first checks the object's MAC, which only the TEE that
+// opened the request can make (spec §10.6): after that every member, readable
+// or sealed, is known to be the TEE's, and nothing was added, removed or
+// changed on the way. Then every sealed field is opened, and one that came in
+// the clear is refused.
 //
-// What it does not check is who sealed the answer. A field is sealed to the
-// client's public key, which travels in a request header, so a relay can seal
-// text of its own and it will open here. E2EE v2 leaves that to the TEE's
-// signed receipt for the request (spec/aci.md §7), which nothing here reads
-// yet: an answer is private, not proven to be the model's.
+// Under E2EE v2 there is no such MAC. What this checks then is that the
+// answer's text crossed the relay unreadable. A content field in the clear is
+// refused, since whoever passed it on could read it. So is a member whose name
+// differs from a content field's or a tool call's only in case, or content
+// that is not a string: a client that reads names loosely (Go's decoder does)
+// would take those for the answer. A tool call is refused when the request
+// offered no tools. What v2 does not check is who sealed the answer. A field
+// is sealed to the client's public key, which travels in a request header, so
+// a relay can seal text of its own and it will open here: a v2 answer is
+// private, not proven to be the model's.
 func (s *Session) OpenChat(doc map[string]any) error {
+	if s.v21 {
+		return s.openChat21(doc)
+	}
 	if err := exactNames(doc, "choices"); err != nil {
 		return err
 	}
@@ -288,6 +640,117 @@ func (s *Session) OpenChat(doc map[string]any) error {
 	return nil
 }
 
+// answerLocations lists what E2EE v2.1 seals in a chat completion or one
+// streamed chunk of it (spec §5, §10.5). A choices, data or tool_calls member
+// that is there and is no list is refused (§10.6).
+func answerLocations(doc map[string]any) ([]location, error) {
+	if d := doc["data"]; d != nil {
+		if _, ok := d.([]any); !ok {
+			return nil, errors.New("aci: the answer's data is not a list")
+		}
+	}
+	if doc["choices"] == nil {
+		return nil, nil
+	}
+	choices, ok := doc["choices"].([]any)
+	if !ok {
+		return nil, errors.New("aci: the answer's choices are not a list")
+	}
+	var out []location
+	for pos, c := range choices {
+		ch, ok := c.(map[string]any)
+		if !ok {
+			continue
+		}
+		prefix := "choices." + entryIndex(ch, pos)
+		out = append(out, location{ch, "logprobs", prefix + ".logprobs", true})
+		for _, part := range []string{"message", "delta"} {
+			turn, ok := ch[part].(map[string]any)
+			if !ok {
+				continue
+			}
+			at := prefix + "." + part
+			for _, f := range []string{"content", "reasoning", "reasoning_content", "refusal"} {
+				out = append(out, location{turn, f, at + "." + f, false})
+			}
+			if audio, ok := turn["audio"].(map[string]any); ok {
+				out = append(out, location{audio, "data", at + ".audio.data", false})
+			}
+			calls, err := toolCallLocations(turn, at)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, calls...)
+		}
+	}
+	return out, nil
+}
+
+// mac is the E2EE v2.1 MAC of an answer object without its e2ee_mac member.
+func (s *Session) mac(doc map[string]any) (string, error) {
+	jcs, err := canonical(doc)
+	if err != nil {
+		return "", err
+	}
+	h := hmac.New(sha256.New, s.macKey)
+	h.Write(jcs)
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func (s *Session) openChat21(doc map[string]any) error {
+	got, ok := doc[macMember].(string)
+	if !ok {
+		return errors.New("aci: the answer has no e2ee_mac, so nothing shows the TEE wrote it")
+	}
+	delete(doc, macMember)
+	want, err := s.mac(doc)
+	if err != nil {
+		return fmt.Errorf("aci: the answer cannot be checked: %w", err)
+	}
+	// The MAC is lowercase hex (spec §10.6), so comparing the text is exact.
+	if !hmac.Equal([]byte(got), []byte(want)) {
+		return errors.New("aci: the answer does not match its e2ee_mac: it was changed on the way, or the TEE did not write it")
+	}
+	locs, err := answerLocations(doc)
+	if err != nil {
+		return err
+	}
+	id, _ := doc["id"].(string)
+	choices, _ := doc["choices"].([]any)
+	for _, c := range choices {
+		// This is a chat answer: a completion's text has no place in it, and
+		// the TEE would not have sealed it.
+		if ch, _ := c.(map[string]any); present(ch["text"]) {
+			return errors.New("aci: the answer carries a completion text, which is not sealed")
+		}
+	}
+	for _, l := range locs {
+		v, isText := l.holder[l.key].(string)
+		if !isText && l.holder[l.key] != nil {
+			return fmt.Errorf("aci: %s is not sealed", l.path)
+		}
+		if v == "" {
+			continue // null or empty: nothing to read, and the MAC covers it
+		}
+		plain, err := s.open(id, l.path, v)
+		if err != nil {
+			return err
+		}
+		if !l.asJSON {
+			l.holder[l.key] = plain
+			continue
+		}
+		d := json.NewDecoder(strings.NewReader(plain))
+		d.UseNumber()
+		var val any
+		if err := d.Decode(&val); err != nil {
+			return fmt.Errorf("aci: %s does not hold JSON", l.path)
+		}
+		l.holder[l.key] = val
+	}
+	return nil
+}
+
 // exactNames refuses an object with a member that is one of names in another
 // letter case.
 func exactNames(obj map[string]any, names ...string) error {
@@ -308,34 +771,56 @@ func exactNames(obj map[string]any, names ...string) error {
 // form, because an SSE reader and this one must not disagree about what a line
 // says. A data line that is not one whole JSON object is refused: split over
 // several lines, a reader would join it back into a chunk nobody opened. So is
-// a carriage return inside a line, which ends a line for an SSE reader. Other
-// fields and lines that only look like data (a leading space) carry nothing a
-// chat stream needs, and are dropped.
+// a carriage return inside a line, which ends a line for an SSE reader.
+//
+// Under E2EE v2, other fields and lines that only look like data (a leading
+// space) carry nothing a chat stream needs, and are dropped. Under v2.1 they
+// are refused (spec §10.6): the stream holds data lines, comments and the
+// blank lines between events, nothing else. Every event must also carry the id
+// of the first one, and the request must have asked for a stream.
 func (s *Session) OpenSSELine(line []byte) ([]byte, error) {
+	if s.v21 && !s.stream {
+		return nil, errors.New("aci: the request asked for one JSON answer, and a stream came back")
+	}
 	t := bytes.TrimSuffix(bytes.TrimSuffix(line, []byte("\n")), []byte("\r"))
 	if bytes.IndexByte(t, '\r') >= 0 {
 		return nil, errors.New("aci: a carriage return inside a line of the answer")
+	}
+	if s.v21 && len(t) == 0 {
+		return nil, nil
 	}
 	if bytes.HasPrefix(t, []byte(":")) {
 		return []byte(":\n\n"), nil
 	}
 	payload, ok := bytes.CutPrefix(t, []byte("data:"))
 	if !ok {
+		if s.v21 {
+			return nil, errors.New("aci: a line of the answer is neither data nor a comment")
+		}
 		return nil, nil
 	}
 	payload = bytes.TrimSpace(payload)
-	if len(payload) == 0 {
+	if len(payload) == 0 && !s.v21 {
 		return nil, nil
 	}
 	if string(payload) == "[DONE]" {
 		return []byte("data: [DONE]\n\n"), nil
 	}
-	doc, err := decode(payload)
+	doc, err := decode(payload, s.v21)
 	if err != nil {
 		return nil, errors.New("aci: a data line of the answer is not one JSON object")
 	}
 	if err := s.OpenChat(doc); err != nil {
 		return nil, err
+	}
+	if s.v21 {
+		// Checked after the MAC, so the id is one the TEE wrote.
+		id, _ := doc["id"].(string)
+		if s.id == nil {
+			s.id = &id
+		} else if *s.id != id {
+			return nil, errors.New("aci: an event of the answer carries the id of another answer")
+		}
 	}
 	b, err := encode(doc)
 	if err != nil {
@@ -346,7 +831,10 @@ func (s *Session) OpenSSELine(line []byte) ([]byte, error) {
 
 // OpenBody decrypts a buffered chat completion.
 func (s *Session) OpenBody(body []byte) ([]byte, error) {
-	doc, err := decode(body)
+	if s.v21 && s.stream {
+		return nil, errors.New("aci: the request asked for a stream, and one JSON answer came back")
+	}
+	doc, err := decode(body, s.v21)
 	if err != nil {
 		return nil, fmt.Errorf("aci: bad answer: %w", err)
 	}
@@ -356,33 +844,31 @@ func (s *Session) OpenBody(body []byte) ([]byte, error) {
 	return encode(doc)
 }
 
-func decode(b []byte) (map[string]any, error) {
+// decode reads one JSON object. With whole set, anything after it is an error.
+func decode(b []byte, whole bool) (map[string]any, error) {
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.UseNumber()
 	var doc map[string]any
 	if err := d.Decode(&doc); err != nil || doc == nil {
 		return nil, errors.New("not a JSON object")
 	}
+	if whole {
+		if _, err := d.Token(); err != io.EOF {
+			return nil, errors.New("text after the JSON object")
+		}
+	}
 	return doc, nil
 }
 
-func encode(doc map[string]any) ([]byte, error) {
+func encode(doc map[string]any) ([]byte, error) { return compact(doc) }
+
+// compact is the JSON of v on one line, with < > & as they are.
+func compact(v any) ([]byte, error) {
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)
 	e.SetEscapeHTML(false)
-	if err := e.Encode(doc); err != nil {
+	if err := e.Encode(v); err != nil {
 		return nil, err
 	}
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
-}
-
-// ValidHeaderValue reports whether v is a plausible E2EE header value: short
-// hex or digits. A relaying node passes on only values that pass.
-func ValidHeaderValue(name, v string) bool {
-	if len(v) == 0 || len(v) > 200 {
-		return false
-	}
-	return strings.IndexFunc(trim0x(v), func(r rune) bool {
-		return !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F')
-	}) < 0
 }
