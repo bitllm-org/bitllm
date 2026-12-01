@@ -31,13 +31,16 @@ import (
 func sealedNet(t *testing.T, upstream string, server Config) (client, srv *Node) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
 	boot := testNode(t, ctx, Config{})
 	bs := boot.Addrs()[:1]
 	server.Bootstrap, server.Upstream, server.E2EEOnly = bs, upstream+"/v1", true
 	server.Models = map[string]string{labModel: labModel}
 	srv = testNode(t, ctx, server)
 	client = testNode(t, ctx, Config{Bootstrap: bs})
+	// Registered last, so it runs first: the nodes stop before their state is
+	// closed and their directories removed, as with a deferred cancel. Windows
+	// does not remove a file a node still has open.
+	t.Cleanup(cancel)
 	sees(t, client, protocol.SealedPrefix+labModel, 1)
 	return client, srv
 }
