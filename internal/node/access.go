@@ -112,6 +112,7 @@ type ticket struct {
 	open      bool      // an uninvited node served because the server is --open
 	throttle  bool      // holds one of the shared throttled slots
 	probation bool      // the peer is on probation: credits count toward graduation
+	overQuota bool      // past its daily quota, served on spare slots (--spare-over-quota)
 	start     time.Time // when the job took its slot, for the service-time average
 
 	// An open job is also charged to the shared pool every uninvited node
@@ -140,7 +141,7 @@ func (n *Node) openSlots() int32 {
 // refusals counts why this server said no, for GET /status and GET /queue.
 // It is a small diagnostic, not policy: nothing reads it to decide anything.
 type refusals struct {
-	busy, queue, quota, allow, deny, throttled, probation atomic.Int64
+	busy, queue, quota, allow, deny, throttled, probation, overQuota atomic.Int64
 }
 
 func (r *refusals) snapshot() map[string]int64 {
@@ -152,6 +153,7 @@ func (r *refusals) snapshot() map[string]int64 {
 		"deny":      r.deny.Load(),
 		"throttled": r.throttled.Load(),
 		"probation": r.probation.Load(),
+		"overquota": r.overQuota.Load(), // admitted past quota on spare slots, not a refusal
 	}
 }
 
@@ -258,6 +260,18 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	// so parallel jobs cannot both pass the same remaining quota, and a
 	// queued job cannot start on quota another job already took.
 	reserved, ok := n.quota.Take(t.key, amount, t.limit, now)
+	if !ok && !throttled && n.cfg.SpareOverQuota && class != classContributor {
+		// Past its daily quota, but the quota is there so one node cannot
+		// crowd out others, not to leave the server idle: serve it in the
+		// throttled lane, which takes only spare slots and yields to anyone
+		// waiting. Its credits still count, the shared pool is not charged.
+		class, open = classThrottled, false
+		t.throttle, t.open, t.overQuota = true, false, true
+		peerCap = min(2, n.perPeerSlots())
+		peerQueueCap = 1
+		reserved, ok = 0, true
+		n.refused.overQuota.Add(1)
+	}
 	if !ok {
 		n.refused.quota.Add(1)
 		if throttled {

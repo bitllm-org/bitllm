@@ -91,6 +91,7 @@ type Config struct {
 	NewDaily         int64                  // with --open: credits a node first seen here less than a day ago may use per UTC day (0: FreeDaily)
 	QuotaNote        string                 // appended to the quota refusal, e.g. where to buy more
 	OpenDailyHard    bool                   // with --open: once --open-daily is spent, refuse uninvited nodes rather than serve them when idle
+	SpareOverQuota   bool                   // a peer past its daily quota is served on spare slots (the throttled lane) instead of refused
 	E2EEOnly         bool                   // serve only requests sealed to the upstream's TEE (ACI E2EE v2 or v2.1), and serve its attestation
 	TEEPolicy        aci.Policy             // TEE builds this node accepts beside the ones the release trusts (--tee-policy)
 	Roots            []string               // accounts at the top of the invite tree; none = membership off
