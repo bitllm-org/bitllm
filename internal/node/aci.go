@@ -13,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -287,19 +288,32 @@ func teeSummary(v *aci.Verified) string {
 		v.E2EE(), tcbOr(v.TCB), v.RepoCommit, v.ComposeHash, v.Digest, v.NotAfter.UTC().Format(time.RFC3339))
 }
 
-// toolsNote is what X-BitLLM-TEE adds when a sealed request left something of
-// tools readable to the server that passed it on. Under E2EE v2 that is tool
-// definitions and tool calls whole, and the answer's tool calls are not
-// authenticated. Under v2.1 it is tool definitions and the names of tool
-// calls: the arguments are sealed, and nothing can be changed on the way.
-func toolsNote(sess *aci.Session) string {
-	switch {
-	case !sess.ToolsInClear():
+// sealNote is what X-BitLLM-TEE adds about the limits of a sealed request.
+//
+// Under E2EE v2: tools=unsealed when the request carried tool definitions or
+// tool calls. Those crossed readable, whole, and the answer's tool calls are
+// not authenticated.
+//
+// Under E2EE v2.1: readable= and the parts of the request that crossed
+// readable and can hold text of the user's (aci.Session.Readable). A server
+// on the way can read those and cannot change them. And stream=unsequenced on
+// a streamed answer: each event is the TEE's own, but nothing numbers them, so
+// a server on the way can drop, repeat or reorder whole events.
+func sealNote(sess *aci.Session, stream bool) string {
+	if sess.Version() != "2.1" {
+		if sess.ToolsInClear() {
+			return "; tools=unsealed"
+		}
 		return ""
-	case sess.Version() == "2.1":
-		return "; tools=definitions-readable"
 	}
-	return "; tools=unsealed"
+	note := ""
+	if r := sess.Readable(); len(r) > 0 {
+		note += "; readable=" + strings.Join(r, ",")
+	}
+	if stream {
+		note += "; stream=unsequenced"
+	}
+	return note
 }
 
 // teeCap is the token limit server p named for sealed requests, 0 if none.
@@ -362,17 +376,26 @@ func (n *Node) teeStatus() map[string]any {
 // Fields a server does not pass on are left out, one answer is asked for,
 // within limit new tokens if the server named a limit, a stream reports its
 // usage, and the TEE's gateway is told to use only a provider it verified.
+//
+// It also leaves out what E2EE v2.1 would not seal and the model does not
+// need: the caller's user id, and any member of a message beyond the ones the
+// protocol seals (aci.Unsealed), such as an earlier refusal text.
 func prepareSealed(body map[string]any, limit int) {
 	const path = "/chat/completions"
 	var dropped []string
 	for k := range body {
-		if !peerFields[path][k] {
+		if !peerFields[path][k] || k == "user" {
 			dropped = append(dropped, k)
 			delete(body, k)
 		}
 	}
+	for _, at := range aci.Unsealed(body) {
+		if dropMember(body, strings.Split(at, ".")) {
+			dropped = append(dropped, at)
+		}
+	}
 	if dropped = append(dropped, limitTemplateKwargs(body)...); len(dropped) > 0 {
-		log.Printf("left %d field(s) %s out of a sealed request: servers do not pass them on", len(dropped), fieldNames(dropped))
+		log.Printf("left %d field(s) %s out of a sealed request: servers do not pass them on, or they would cross readable", len(dropped), fieldNames(dropped))
 	}
 	clampTokens(path, body, limit)
 	if stream, _ := body["stream"].(bool); stream {
@@ -384,6 +407,31 @@ func prepareSealed(body map[string]any, limit int) {
 		body["stream_options"] = so
 	}
 	body["provider"] = aciVerified()
+}
+
+// dropMember deletes the member of a decoded JSON value that path names, where
+// a number steps into a list. It reports false for a path that ends in a list
+// entry: those are not dropped, and sealing then refuses the request.
+func dropMember(v any, path []string) bool {
+	for i, step := range path {
+		switch x := v.(type) {
+		case map[string]any:
+			if i == len(path)-1 {
+				delete(x, step)
+				return true
+			}
+			v = x[step]
+		case []any:
+			n, err := strconv.Atoi(step)
+			if err != nil || n < 0 || n >= len(x) || i == len(path)-1 {
+				return false
+			}
+			v = x[n]
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // sealRequest seals a chat request body for model and returns it with the
@@ -463,6 +511,22 @@ func (o *openWriter) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
+// end is called once the peer's answer is all in. A last line with no line
+// break is opened like any other, and a v2.1 stream must have had the TEE's
+// own word that the answer is finished: without it, part of the answer is
+// missing, whatever the stream's last lines said.
+func (o *openWriter) end() {
+	if o.err != nil || !o.stream {
+		return
+	}
+	if len(o.buf) > 0 {
+		o.Write([]byte("\n")) // ends the last line, which opens it
+	}
+	if o.err == nil && !o.sess.Finished() {
+		o.err = errors.New("aci: the stream ended before the TEE said the answer was finished: part of it is missing")
+	}
+}
+
 func (o *openWriter) Flush() {
 	if f, ok := o.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
@@ -507,11 +571,12 @@ const (
 	// The gateway seals every request's messages to a TEE it verified; no
 	// relay or operator can read them, or the answer. With a TEE that takes
 	// E2EE v2.1 (X-BitLLM-TEE says e2ee=v2.1) tool call arguments are sealed
-	// too, and neither the request nor the answer can be changed on the way;
-	// tool definitions and tool names stay readable, flagged as
-	// tools=definitions-readable. With a TEE that only takes E2EE v2, tool
-	// definitions and tool calls are not sealed (tools=unsealed) and the
-	// answer is private, not proven to be the TEE's.
+	// too, and neither the request nor an answer object can be changed on
+	// the way; what stays readable is listed after readable=, and a stream's
+	// events can still be dropped or repeated whole (stream=unsequenced).
+	// With a TEE that only takes E2EE v2, tool definitions and tool calls are
+	// not sealed (tools=unsealed) and the answer is private, not proven to be
+	// the TEE's.
 	privacyTEE = "tee-e2ee"
 	// The node that serves the model reads the request, like any API
 	// provider: you trust its operator.

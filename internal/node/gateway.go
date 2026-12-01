@@ -393,11 +393,14 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					// client checked itself, which is all "verified" says. Whether
 					// the answer is proven to be that TEE's depends on the version
 					// the header names: under e2ee=v2.1 it is, under e2ee=v2 it is
-					// only private. The header also says what of tools stayed
-					// readable (toolsNote).
-					w.Header().Set(teeHeader, teeSummary(v)+toolsNote(sess))
+					// only private. The header also names the limits that
+					// apply to this request (sealNote).
+					w.Header().Set(teeHeader, teeSummary(v)+sealNote(sess, req.Stream))
 				}
 				started, err := n.inferSealed(r.Context(), p, wire, send, req.Stream, out, wait, sealHdr)
+				if sealed != nil && err == nil {
+					sealed.end() // the answer is all in: is it whole?
+				}
 				if sealed != nil && sealed.err != nil {
 					// The answer did not open: it did not come from the TEE we
 					// sealed the request to.
@@ -454,6 +457,7 @@ func (n *Node) complete(path string) http.HandlerFunc {
 						// it, and ask this server once more.
 						capped[p] = true
 						n.setTEECap(p, pe.maxTokens)
+						log.Printf("peer %s gives at most %d new tokens per sealed request: asking within that", p, pe.maxTokens)
 						i--
 						continue
 					}

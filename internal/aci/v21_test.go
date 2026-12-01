@@ -264,6 +264,20 @@ func TestV21StreamVectors(t *testing.T) {
 			t.Errorf("line %q passed on as %q", line, out)
 		}
 	}
+	// A [DONE] line is not the TEE's word that the answer is whole: anyone
+	// can write one. Without a finish event under the MAC before it, the
+	// stream is refused, whether it is cut after the first event or empty.
+	for name, cut := range map[string]string{
+		"cut after the first event": "data: " + vecEvent1 + "\n\ndata: [DONE]\n\n",
+		"nothing but done":          "data: [DONE]\n\n",
+	} {
+		if out, err := openStream(t, cut); err == nil || !strings.Contains(err.Error(), "never said the answer was finished") {
+			t.Errorf("%s: %v, passed on %q", name, err, out)
+		}
+	}
+	if s := vecSession(t, true); s.Finished() {
+		t.Fatal("a stream nobody has read yet counts as finished")
+	}
 	// Blank lines and comments pass: the first as nothing, the second bare.
 	s := vecSession(t, true)
 	for line, want := range map[string]string{"\n": "", "\r\n": "", ": keep-alive\n": ":\n\n"} {
@@ -386,6 +400,15 @@ func TestV21SealsMoreThanV2(t *testing.T) {
 		t.Fatalf("e2ee_mac was passed on: %s", out)
 	}
 
+	// What stayed readable and can hold the user's text is named.
+	if got := strings.Join(p.client.Readable(), ","); got != "tool-definitions,tool-names" {
+		t.Fatalf("readable %q", got)
+	}
+	named := exchange(t, `{"model":"m","stop":["END"],"response_format":{"type":"json_schema","json_schema":{"name":"x"}},"messages":[{"role":"user","content":"hi"}]}`)
+	if got := strings.Join(named.client.Readable(), ","); got != "response_format,stop" {
+		t.Fatalf("readable %q", got)
+	}
+
 	// With no tools in the request an answer's tool call still passes: under
 	// v2.1 only the TEE can have written it.
 	bare := exchange(t, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
@@ -406,6 +429,12 @@ func TestV21RefusesWhatCannotBeSealed(t *testing.T) {
 		"legacy function call":   `{"model":"m","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":null,"function_call":{"name":"x","arguments":"secret"}}]}`,
 		"predicted output":       `{"model":"m","prediction":{"type":"content","content":"secret"},"messages":[{"role":"user","content":"hi"}]}`,
 		"content as an object":   `{"model":"m","messages":[{"role":"user","content":{"text":"secret"}}]}`,
+		"an earlier refusal":     `{"model":"m","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":null,"refusal":"secret"}]}`,
+		"a member nobody knows":  `{"model":"m","messages":[{"role":"user","content":"hi","note":"secret"}]}`,
+		"reasoning details":      `{"model":"m","messages":[{"role":"assistant","content":"x","reasoning_details":[{"text":"secret"}]}]}`,
+		"a custom tool call":     `{"model":"m","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"t","type":"custom","custom":{"input":"secret"}}]}]}`,
+		"a function member":      `{"model":"m","messages":[{"role":"assistant","content":null,"tool_calls":[{"id":"t","function":{"name":"x","arguments":"{}","note":"secret"}}]}]}`,
+		"a message that is text": `{"model":"m","messages":[{"role":"user","content":"hi"},"secret"]}`,
 		"reasoning as a list":    `{"model":"m","messages":[{"role":"assistant","content":"x","reasoning":["secret"]}]}`,
 		"an integer past 2^53":   `{"model":"m","seed":9007199254740993,"messages":[{"role":"user","content":"hi"}]}`,
 		"one written as a float": `{"model":"m","seed":1e19,"messages":[{"role":"user","content":"hi"}]}`,
@@ -556,6 +585,15 @@ func TestV21Tampering(t *testing.T) {
 	clear[macMember], _ = p.tee.mac(clear)
 	if out, err := p.open(clear); err == nil || !strings.Contains(err.Error(), "not sealed") {
 		t.Errorf("plain content under a good mac: %v %s", err, out)
+	}
+	// The MAC covers what a number is worth, not how it is spelled. A relay
+	// that respells one gets the TEE's own value passed on, in one spelling.
+	respelled := p.answer(`{"id":"r","created":7,"choices":[{"index":0,"message":{"content":"ok"}}],"usage":{"prompt_tokens":5}}`)
+	respelled["created"] = json.Number("7.0000000000000000001")
+	respelled["choices"].([]any)[0].(map[string]any)["index"] = json.Number("0.0")
+	respelled["usage"].(map[string]any)["prompt_tokens"] = json.Number("5e0")
+	if out, err := p.open(respelled); err != nil || !strings.Contains(out, `"created":7,`) || !strings.Contains(out, `"index":0,`) || !strings.Contains(out, `"prompt_tokens":5}`) {
+		t.Errorf("respelled numbers: %v %s", err, out)
 	}
 	// An event with no choices at all is fine: a usage report, say.
 	bare := mustDecode(t, `{"id":"r","usage":{"prompt_tokens":1}}`)

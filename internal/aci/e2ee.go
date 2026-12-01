@@ -68,6 +68,12 @@ type Session struct {
 	reqKey string // X-E2EE-Request-Key, once SealChat made it
 	stream bool   // the request asked for a stream
 	id     *string
+	// finished is whether an event of the stream, under its MAC, carried a
+	// finish_reason: the TEE's own word that the answer is whole.
+	finished bool
+	// readable names what the request left readable that can hold text of
+	// the user's: see Readable.
+	readable []string
 	// fixed, in tests, gives the ephemeral key and AES-GCM nonce of the next
 	// field, so the spec's vectors can be reproduced.
 	fixed func() (*ecdh.PrivateKey, []byte)
@@ -457,15 +463,29 @@ func (s *Session) sealChat21(body map[string]any) error {
 	if err != nil {
 		return err
 	}
+	names := false
 	for _, m := range body["messages"].([]any) {
 		msg, _ := m.(map[string]any)
 		if present(msg["function_call"]) {
 			return errors.New("aci: a legacy function_call is not sealed by E2EE v2.1; send it as tool_calls")
 		}
 		if present(msg["tool_calls"]) {
-			s.toolsInClear = true // their names
+			names = true
 		}
 	}
+	if left := Unsealed(body); len(left) > 0 {
+		return fmt.Errorf("aci: %s is not sealed by E2EE v2.1; leave it out", left[0])
+	}
+	s.readable = nil
+	for _, r := range []struct {
+		name string
+		has  bool
+	}{{"tool-definitions", s.offersTools}, {"tool-names", names}, {"response_format", present(body["response_format"])}, {"stop", present(body["stop"])}} {
+		if r.has {
+			s.readable = append(s.readable, r.name)
+		}
+	}
+	s.toolsInClear = s.offersTools || names
 	sealed := 0
 	for _, l := range locs {
 		var plain []byte
@@ -533,6 +553,77 @@ func (s *Session) clientKeyHex() string {
 // are not authenticated. Under v2.1 it is tool definitions and the names of
 // tool calls: their arguments are sealed, and nothing can be changed.
 func (s *Session) ToolsInClear() bool { return s.toolsInClear }
+
+// Readable lists, for a v2.1 request, the parts that crossed readable and can
+// hold text the user wrote: "tool-definitions", "tool-names",
+// "response_format" and "stop". E2EE v2.1 seals none of them (spec §10.8). A
+// peer on the way can read them and cannot change them. Other readable
+// members (roles, the model, sampling settings) are not listed: they hold no
+// text.
+func (s *Session) Readable() []string { return s.readable }
+
+// Finished reports whether the answer is known to be whole. A buffered answer
+// that opened is. A v2.1 stream is once the TEE said so in an event under its
+// MAC. A v2 stream cannot say: nothing in it is authenticated.
+func (s *Session) Finished() bool { return !s.v21 || !s.stream || s.finished }
+
+// What E2EE v2.1 lets a message, a tool call and its function carry: every
+// member listed is sealed, or holds no text of the user's beyond a name.
+// Anything else would cross readable, so SealChat refuses it.
+var (
+	messageMembers  = map[string]bool{"role": true, "content": true, "name": true, "tool_calls": true, "tool_call_id": true, "reasoning": true, "reasoning_content": true}
+	toolCallMembers = map[string]bool{"id": true, "type": true, "index": true, "function": true}
+	functionMembers = map[string]bool{"name": true, "arguments": true}
+)
+
+// Unsealed lists the members of a chat request's messages that E2EE v2.1 would
+// leave readable, as paths like "messages.2.refusal". A caller drops them
+// before SealChat, which refuses a request that still has one.
+func Unsealed(body map[string]any) []string {
+	var out []string
+	msgs, _ := body["messages"].([]any)
+	for i, m := range msgs {
+		at := "messages." + strconv.Itoa(i)
+		msg, ok := m.(map[string]any)
+		if !ok {
+			out = append(out, at)
+			continue
+		}
+		for k := range msg {
+			if !messageMembers[k] {
+				out = append(out, at+"."+k)
+			}
+		}
+		calls, _ := msg["tool_calls"].([]any)
+		for t, c := range calls {
+			ct := at + ".tool_calls." + strconv.Itoa(t)
+			call, ok := c.(map[string]any)
+			if !ok {
+				out = append(out, ct)
+				continue
+			}
+			for k := range call {
+				if !toolCallMembers[k] {
+					out = append(out, ct+"."+k)
+				}
+			}
+			if call["function"] == nil {
+				continue
+			}
+			fn, ok := call["function"].(map[string]any)
+			if !ok {
+				out = append(out, ct+".function")
+				continue
+			}
+			for k := range fn {
+				if !functionMembers[k] {
+					out = append(out, ct+".function."+k)
+				}
+			}
+		}
+	}
+	return out
+}
 
 // present reports whether a decoded JSON value holds anything. Null, an empty
 // string, an empty array and an empty object do not: servers send those when
@@ -720,8 +811,12 @@ func (s *Session) openChat21(doc map[string]any) error {
 	for _, c := range choices {
 		// This is a chat answer: a completion's text has no place in it, and
 		// the TEE would not have sealed it.
-		if ch, _ := c.(map[string]any); present(ch["text"]) {
+		ch, _ := c.(map[string]any)
+		if present(ch["text"]) {
 			return errors.New("aci: the answer carries a completion text, which is not sealed")
+		}
+		if reason, _ := ch["finish_reason"].(string); reason != "" {
+			s.finished = true
 		}
 	}
 	for _, l := range locs {
@@ -804,6 +899,11 @@ func (s *Session) OpenSSELine(line []byte) ([]byte, error) {
 		return nil, nil
 	}
 	if string(payload) == "[DONE]" {
+		if !s.Finished() {
+			// The line itself proves nothing: anyone can write it. Only an
+			// event under the MAC says the answer is whole.
+			return nil, errors.New("aci: the stream says it is done, but the TEE never said the answer was finished: part of it is missing")
+		}
 		return []byte("data: [DONE]\n\n"), nil
 	}
 	doc, err := decode(payload, s.v21)
@@ -822,11 +922,24 @@ func (s *Session) OpenSSELine(line []byte) ([]byte, error) {
 			return nil, errors.New("aci: an event of the answer carries the id of another answer")
 		}
 	}
-	b, err := encode(doc)
+	b, err := s.render(doc)
 	if err != nil {
 		return nil, err
 	}
 	return append(append([]byte("data: "), b...), '\n', '\n'), nil
+}
+
+// render writes an opened answer for the local client. Under v2.1 it is the
+// canonical form the MAC was checked over. The MAC covers what a number is
+// worth, not how it is spelled, so a peer on the way can respell one (7 as
+// 7.0000000000000000001, or 0 as 0.0) and a reader that is exact about
+// spelling would then see something else than the TEE wrote. Written from the
+// value, there is one spelling.
+func (s *Session) render(doc map[string]any) ([]byte, error) {
+	if s.v21 {
+		return canonical(doc)
+	}
+	return encode(doc)
 }
 
 // OpenBody decrypts a buffered chat completion.
@@ -841,7 +954,7 @@ func (s *Session) OpenBody(body []byte) ([]byte, error) {
 	if err := s.OpenChat(doc); err != nil {
 		return nil, err
 	}
-	return encode(doc)
+	return s.render(doc)
 }
 
 // decode reads one JSON object. With whole set, anything after it is an error.

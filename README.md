@@ -287,27 +287,35 @@ form after an error.
 With `e2ee=v2.1`, your messages, the system prompt, tool results, the arguments of every tool call,
 the model's reasoning and its answer are all sealed. The request also carries a sealed digest of
 its whole body, and every answer carries a keyed checksum that only the TEE that opened your
-request can make. So the relaying server can neither read these nor change anything: it cannot add
-or drop a message, raise `max_tokens`, take out a tool, rename a tool call or replace an answer, and
-it can no longer read an answer by putting its own key in place of yours. Three things are not
-covered, and the protocol says so itself:
+request can make. So the relaying server can neither read these nor change a request, or an answer
+that is not streamed: it cannot add or drop a message, raise `max_tokens`, take out a tool, rename
+a tool call or replace an answer, and it can no longer read an answer by putting its own key in
+place of yours. Three things are not covered, and the protocol says so itself:
 
-- Tool definitions and the names of tool calls stay readable. So does everything else that is not
-  message text: roles, the model name, sampling settings, token counts and the length of each sealed
-  field. The relaying server can read them and cannot change them. When a request carries tools,
-  `X-BitLLM-TEE` ends with `tools=definitions-readable`. Keep private text out of tool descriptions.
+- Tool definitions and the names of tool calls stay readable. So do a `response_format` schema,
+  `stop` sequences, and everything else that is not message text: roles, the model name, sampling
+  settings, token counts and the length of each sealed field. The relaying server can read them and
+  cannot change them. `X-BitLLM-TEE` lists the ones that can hold your text after `readable=`, for
+  example `readable=tool-definitions,tool-names`. Keep private text out of tool descriptions.
 - Errors are not authenticated. The relaying server can make up a refusal, so an error tells you
   nothing certain about the TEE.
-- In a streamed answer, whole events can still be dropped, repeated or put in another order, and the
-  stream can be cut short. Every event that reaches you is the TEE's own, unchanged, and belongs to
-  this answer. Noticing a missing or repeated one takes the TEE's signed receipt, which BitLLM does
-  not check yet. An answer that is not streamed has no such gap.
+- A streamed answer comes in events, and nothing numbers them. Every event that reaches you is the
+  TEE's own, unchanged, and belongs to this answer, but the relaying server can still drop one from
+  the middle, repeat one or put them in another order. For text that loses or doubles some words.
+  For a streamed tool call it can change the arguments, by leaving a piece of them out. The header
+  says `stream=unsequenced` on every streamed answer. Your gateway does refuse a stream that ends
+  before the TEE itself says the answer is finished, so an answer cannot be cut off at the end
+  unnoticed. Noticing a piece missing from the middle takes the TEE's signed receipt, which BitLLM
+  does not check yet. An answer that is not streamed has no such gap: when an agent's tool calls
+  must reach you exactly as the model wrote them, ask with `"stream": false`.
 
 A sealed v2.1 request cannot be changed on the way, so your own gateway now does what the serving
 node used to do to it: it leaves out request fields that servers do not pass on, asks for one
-answer, and keeps `max_tokens` within the limit the server names. A server that relays for such a
-TEE has to run a BitLLM that knows v2.1. If it does not, your gateway says that the server must
-update, and sends nothing.
+answer, and keeps `max_tokens` within the limit the server names. It also leaves out what the
+protocol would not seal and the model does not need: the `user` id, and members of a message other
+than its role, content, name, reasoning and tool calls. A server that relays for such a TEE has to
+run a BitLLM that knows v2.1. If it does not, your gateway says that the server must update, and
+sends nothing.
 
 With `e2ee=v2`, which is what an older TEE takes, less is covered. Tool definitions, and the name
 and arguments of every tool call, are not sealed. The relaying server can read them, and could

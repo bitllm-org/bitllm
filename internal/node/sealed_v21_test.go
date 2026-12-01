@@ -46,8 +46,8 @@ func sealedNet(t *testing.T, upstream string, server Config) (client, srv *Node)
 // question, an earlier tool call with its arguments and its result. Its
 // metadata member is one no server passes on.
 const (
-	chatTurns = `[{"role":"system","content":"secret-sys"},{"role":"user","content":"secret-question"},` +
-		`{"role":"assistant","content":null,"tool_calls":[{"id":"t0","type":"function","function":{"name":"lookup","arguments":"{\"path\":\"secret-earlier\"}"}}]},` +
+	chatTurns = `[{"role":"system","content":"secret-sys"},{"role":"user","content":"secret-question","note":"secret-note"},` +
+		`{"role":"assistant","content":null,"refusal":"secret-refusal","tool_calls":[{"id":"t0","type":"function","function":{"name":"lookup","arguments":"{\"path\":\"secret-earlier\"}"}}]},` +
 		`{"role":"tool","tool_call_id":"t0","content":"secret-result"}]`
 	chatTools     = `[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"path":{"type":"string"}}}}}]`
 	messagesTurns = `[{"role":"user","content":"secret-question"},` +
@@ -57,7 +57,8 @@ const (
 )
 
 func sealedAsk(path string, stream, tools bool) string {
-	body := map[string]any{"model": protocol.SealedPrefix + labModel, "stream": stream, "max_tokens": 64, "metadata": map[string]any{"user_id": "u1"}}
+	body := map[string]any{"model": protocol.SealedPrefix + labModel, "stream": stream, "max_tokens": 64,
+		"metadata": map[string]any{"user_id": "secret-u1"}, "user": "secret-user"}
 	turns, defs := chatTurns, chatTools
 	if path == "/v1/messages" {
 		turns, defs = messagesTurns, messagesTools
@@ -170,10 +171,18 @@ func TestSealedV21EndToEnd(t *testing.T) {
 				if !strings.HasPrefix(h, "verified; e2ee=v2.1;") || strings.Contains(h, "unsealed") {
 					t.Fatalf("%s: X-BitLLM-TEE %q", name, h)
 				}
-				// Tool names cross readable in the earlier call even with no
-				// tools offered now, and the header says so.
-				if !strings.HasSuffix(h, "; tools=definitions-readable") {
-					t.Fatalf("%s: X-BitLLM-TEE %q does not say tool names were readable", name, h)
+				// What crossed readable is named: the names in the earlier
+				// tool call always, tool definitions when tools are offered,
+				// and that a stream's events are not numbered.
+				want := "; readable=tool-names"
+				if tools {
+					want = "; readable=tool-definitions,tool-names"
+				}
+				if stream {
+					want += "; stream=unsequenced"
+				}
+				if !strings.HasSuffix(h, "Z"+want) {
+					t.Fatalf("%s: X-BitLLM-TEE %q, want it to end with %q", name, h, want)
 				}
 				text, tool, args := answerOf(t, path, stream, w.Body.String())
 				if text != "you said: secret-sys | secret-question | secret-result" {
@@ -202,8 +211,10 @@ func TestSealedV21EndToEnd(t *testing.T) {
 				if so, _ := asked["stream_options"].(map[string]any); stream && so["include_usage"] != true {
 					t.Fatalf("%s: a stream that does not ask for usage: %v", name, asked)
 				}
-				if _, has := asked["metadata"]; has {
-					t.Fatalf("%s: a field no server passes on was sent: %v", name, asked)
+				for _, k := range []string{"metadata", "user"} {
+					if _, has := asked[k]; has {
+						t.Fatalf("%s: %s was sent, which no server passes on or which says who asks: %v", name, k, asked)
+					}
 				}
 				// The earlier tool call reached the model whole.
 				b, _ := json.Marshal(asked["messages"])
@@ -363,7 +374,28 @@ func TestSealedV21Tampering(t *testing.T) {
 		// teeRefuses is the error the TEE itself gives, for changes to the
 		// request: then no answer exists that the relay could read.
 		teeRefuses string
+		// streamOnly is a change that only a streamed answer can undergo.
+		streamOnly bool
 	}{
+		// A stream cut short and closed with a [DONE] of the relay's own.
+		// Dropping an event from the middle is not here: nothing in E2EE
+		// v2.1 numbers the events, so nobody can tell (spec section 10.8).
+		"the finish event dropped": {streamOnly: true, answer: func(_ http.Header, b []byte) []byte {
+			var kept [][]byte
+			for _, ev := range bytes.SplitAfter(b, []byte("\n\n")) {
+				if !bytes.Contains(ev, []byte(`"finish_reason":"`)) {
+					kept = append(kept, ev)
+				}
+			}
+			return bytes.Join(kept, nil)
+		}},
+		"cut after the first event": {streamOnly: true, answer: func(_ http.Header, b []byte) []byte {
+			return append(bytes.SplitAfter(b, []byte("\n\n"))[1], "data: [DONE]\n\n"...)
+		}},
+		"cut, with a last line that does not end": {streamOnly: true, answer: func(_ http.Header, b []byte) []byte {
+			return append(bytes.SplitAfter(b, []byte("\n\n"))[1], "data: [DONE]"...)
+		}},
+		"nothing but done": {streamOnly: true, answer: func(_ http.Header, _ []byte) []byte { return []byte("data: [DONE]\n\n") }},
 		"a tool call renamed": {answer: func(_ http.Header, b []byte) []byte {
 			return bytes.ReplaceAll(b, []byte(`"lookup"`), []byte(`"FORGED"`))
 		}},
@@ -417,6 +449,9 @@ func TestSealedV21Tampering(t *testing.T) {
 			client, _ := sealedNet(t, rl.URL, Config{})
 			for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
 				for _, stream := range []bool{false, true} {
+					if c.streamOnly && !stream {
+						continue
+					}
 					was := rl.answers.Load()
 					dropped, w := aborted(client, path, sealedAsk(path, stream, true))
 					got := w.Body.String()
@@ -617,7 +652,7 @@ func TestCheckSealedBody(t *testing.T) {
 	// is known. The body is read the way a server reads it.
 	for _, in := range []string{
 		`{"model":"m","messages":[{"role":"user","content":"hi"}]}`,
-		`{"model":"m","stream":true,"n":4,"best_of":2,"max_tokens":999999,"max_completion_tokens":"x","metadata":{},"provider":{"order":["evil"]},"store":true,"messages":[{"role":"user","content":"hi"}]}`,
+		`{"model":"m","stream":true,"n":4,"best_of":2,"max_tokens":999999,"max_completion_tokens":"x","metadata":{},"provider":{"order":["evil"]},"store":true,"user":"u1","messages":[{"role":"user","content":"hi","note":"x"},{"role":"assistant","content":null,"refusal":"no","tool_calls":[{"id":"t","type":"function","extra":1,"function":{"name":"f","arguments":"{}","strict":true}}]}]}`,
 		`{"model":"m","stream":true,"stream_options":{"include_usage":false},"chat_template_kwargs":{"enable_thinking":false,"n":1,"deep":{"a":1},"long":"` + strings.Repeat("x", 200) + `"},"messages":[]}`,
 		`{"model":"m","stream_options":"junk","stream":true,"temperature":0.7,"tools":[{"type":"function","function":{"name":"f"}}],"messages":[{"role":"user","content":"hi"}]}`,
 	} {
@@ -634,6 +669,10 @@ func TestCheckSealedBody(t *testing.T) {
 		}
 		if !bytes.Contains(wire, []byte(`"provider":{"aci_verified":true}`)) {
 			t.Errorf("prepared without aci_verified: %s", wire)
+		}
+		// And nothing is left that sealing would refuse as readable.
+		if left := aci.Unsealed(doc); len(left) > 0 || doc["user"] != nil {
+			t.Errorf("prepared with %v and user %v left in: %s", left, doc["user"], wire)
 		}
 	}
 
