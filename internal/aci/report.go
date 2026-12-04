@@ -2,6 +2,7 @@ package aci
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/binary"
@@ -66,6 +67,8 @@ type Verified struct {
 	KeyV21      []byte
 	ComposeHash string // measured sha256 of the app compose
 	RepoCommit  string // source commit the service names
+	Trust       string // TrustReviewed or TrustOnchain
+	App         string // for TrustOnchain, the app whose contract lists the build
 	TCB         string // TCBUpToDate or TCBUnchecked once CheckTCB ran, else empty
 }
 
@@ -89,9 +92,14 @@ type Measurements struct {
 	ComposeHash string `json:"compose_hash"`
 }
 
-// Policy lists the builds a client accepts. Empty accepts nothing.
+// Policy lists the builds a client accepts: the reviewed builds in Accept,
+// and, unless ReviewedOnly, any build of one of Apps whose app contract lists
+// it, read through Chain. Empty accepts nothing.
 type Policy struct {
-	Accept []Measurements `json:"accept"`
+	Accept       []Measurements `json:"accept"`
+	Apps         []App          `json:"-"`
+	Chain        Allowlist      `json:"-"` // nil: builds of Apps are refused
+	ReviewedOnly bool           `json:"-"`
 }
 
 // A policy file is small: these bound what ParsePolicy reads.
@@ -209,10 +217,23 @@ func strictObject(d *json.Decoder, member func(key string) error) error {
 	return err
 }
 
-// With returns p with the builds of more added.
+// With returns p with the builds and apps of more added. It keeps p's Chain
+// unless p has none, and is ReviewedOnly when either is.
 func (p Policy) With(more Policy) Policy {
-	return Policy{Accept: append(append([]Measurements{}, p.Accept...), more.Accept...)}
+	out := Policy{
+		Accept:       append(append([]Measurements{}, p.Accept...), more.Accept...),
+		Apps:         append(append([]App{}, p.Apps...), more.Apps...),
+		Chain:        p.Chain,
+		ReviewedOnly: p.ReviewedOnly || more.ReviewedOnly,
+	}
+	if out.Chain == nil {
+		out.Chain = more.Chain
+	}
+	return out
 }
+
+// chainTimeout bounds the on-chain allowlist read inside Verify.
+const chainTimeout = 15 * time.Second
 
 // Verify checks a report fetched with nonce against the TEE vendor root, the
 // event log, the policy, and the keyset binding (spec/aci.md §9.1, checks 1-4
@@ -287,10 +308,11 @@ func Verify(raw []byte, nonce string, now time.Time, pol Policy) (*Verified, err
 	if len(rtmrs) != 4 {
 		return nil, errors.New("aci: quote has no RTMRs")
 	}
-	compose, err := replayRTMR3(r.Attestation.Evidence.EventLog, rtmrs[3])
+	ev, err := replayRTMR3(r.Attestation.Evidence.EventLog, rtmrs[3])
 	if err != nil {
 		return nil, err
 	}
+	compose := ev.compose
 	cs := sha256.Sum256([]byte(r.Attestation.Evidence.AppCompose))
 	if hex.EncodeToString(cs[:]) != compose {
 		return nil, errors.New("aci: app compose does not match its measured hash")
@@ -301,11 +323,28 @@ func Verify(raw []byte, nonce string, now time.Time, pol Policy) (*Verified, err
 		RTMR2:       hex.EncodeToString(rtmrs[2]),
 		ComposeHash: compose,
 	}
+	trust, app := TrustReviewed, ""
 	if !pol.accepts(got) {
 		// The whole entry, so someone who has read that build's compose and
 		// decided to trust it can put it in a --tee-policy file as it is.
 		entry, _ := json.Marshal(got)
-		return nil, fmt.Errorf("aci: TEE build not on the accepted list; update bitllm, or accept it yourself with --tee-policy: %s", entry)
+		a := matchApp(pol.Apps, got, ev)
+		if a == nil || pol.ReviewedOnly {
+			return nil, fmt.Errorf("aci: TEE build not on the accepted list; update bitllm, or accept it yourself with --tee-policy: %s", entry)
+		}
+		if pol.Chain == nil {
+			return nil, fmt.Errorf("aci: TEE build of %s not reviewed and no chain to check it against: %s", a.Name, entry)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), chainTimeout)
+		listed, err := pol.Chain.ComposeAllowed(ctx, a.AppID, compose)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+		if !listed {
+			return nil, fmt.Errorf("aci: TEE build is not on %s's on-chain allowlist (app 0x%s): %s", a.Name, a.AppID, entry)
+		}
+		trust, app = TrustOnchain, a.Name
 	}
 
 	// Expiry and the E2EE key.
@@ -320,7 +359,7 @@ func Verify(raw []byte, nonce string, now time.Time, pol Policy) (*Verified, err
 	if notAfter.After(now.Add(400 * 24 * time.Hour)) {
 		return nil, errors.New("aci: keyset expiry implausibly far")
 	}
-	out := &Verified{Digest: digest, NotAfter: notAfter, ComposeHash: compose, RepoCommit: r.Attestation.Source.RepoCommit}
+	out := &Verified{Digest: digest, NotAfter: notAfter, ComposeHash: compose, RepoCommit: r.Attestation.Source.RepoCommit, Trust: trust, App: app}
 	for _, k := range ks.E2EE {
 		into := &out.Key
 		switch k.Algo {
@@ -394,10 +433,22 @@ func (p Policy) accepts(m Measurements) bool {
 	return false
 }
 
+// rtmr3 is what the measured IMR 3 events of a dstack boot say.
+type rtmr3 struct {
+	compose     string // compose-hash, hex
+	appID       string // app-id, hex
+	keyProvider struct {
+		Name string `json:"name"`
+		ID   string `json:"id"`
+	}
+}
+
 // replayRTMR3 extends the IMR 3 events of a dstack event log, checks each
-// event's digest and the result against the quote, and returns the payload of
-// the compose-hash event.
-func replayRTMR3(log string, want []byte) (string, error) {
+// event's digest and the result against the quote, and returns the payloads
+// of the compose-hash, app-id and key-provider events.
+func replayRTMR3(log string, want []byte) (rtmr3, error) {
+	var out rtmr3
+	seen := map[string]bool{}
 	var events []struct {
 		IMR     int    `json:"imr"`
 		Type    uint32 `json:"event_type"`
@@ -406,17 +457,16 @@ func replayRTMR3(log string, want []byte) (string, error) {
 		Payload string `json:"event_payload"`
 	}
 	if err := json.Unmarshal([]byte(log), &events); err != nil {
-		return "", fmt.Errorf("aci: bad event log: %w", err)
+		return out, fmt.Errorf("aci: bad event log: %w", err)
 	}
 	rtmr := make([]byte, 48)
-	compose := ""
 	for _, e := range events {
 		if e.IMR != 3 {
 			continue
 		}
 		payload, err := hex.DecodeString(e.Payload)
 		if err != nil {
-			return "", errors.New("aci: event payload is not hex")
+			return out, errors.New("aci: event payload is not hex")
 		}
 		h := sha512.New384()
 		binary.Write(h, binary.LittleEndian, e.Type)
@@ -424,24 +474,35 @@ func replayRTMR3(log string, want []byte) (string, error) {
 		h.Write(payload)
 		dg := h.Sum(nil)
 		if hex.EncodeToString(dg) != e.Digest {
-			return "", fmt.Errorf("aci: event %q digest does not match its content", e.Event)
+			return out, fmt.Errorf("aci: event %q digest does not match its content", e.Event)
 		}
 		ext := sha512.Sum384(append(rtmr, dg...))
 		rtmr = ext[:]
-		if e.Event == "compose-hash" {
-			if compose != "" {
-				return "", errors.New("aci: two compose-hash events")
+		switch e.Event {
+		case "compose-hash", "app-id", "key-provider":
+			if seen[e.Event] {
+				return out, fmt.Errorf("aci: two %s events", e.Event)
 			}
-			compose = hex.EncodeToString(payload)
+			seen[e.Event] = true
+		}
+		switch e.Event {
+		case "compose-hash":
+			out.compose = hex.EncodeToString(payload)
+		case "app-id":
+			out.appID = hex.EncodeToString(payload)
+		case "key-provider":
+			// Read only to match an App; a report without one is still
+			// checked against the reviewed list.
+			json.Unmarshal(payload, &out.keyProvider)
 		}
 	}
 	if !bytes.Equal(rtmr, want) {
-		return "", errors.New("aci: event log does not replay to RTMR3")
+		return out, errors.New("aci: event log does not replay to RTMR3")
 	}
-	if compose == "" {
-		return "", errors.New("aci: no compose-hash event")
+	if out.compose == "" {
+		return out, errors.New("aci: no compose-hash event")
 	}
-	return compose, nil
+	return out, nil
 }
 
 func trim0x(s string) string {
