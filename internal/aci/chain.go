@@ -49,7 +49,12 @@ const (
 // chainGrace is how long the other endpoints have to answer once a quorum has.
 const chainGrace = time.Second
 
-// allowedComposeHashes(bytes32), keccak256 selector.
+// allowedComposeHashes(bytes32), keccak256 selector. This is the epoch 0 row
+// of DstackApp's list. An upgraded contract keeps rows per app epoch and its
+// KMS takes a hash any row up to the current epoch allows; revoking one clears
+// every row, 0 included (DstackApp.sol, _setAtEpochs). So a hash epoch 0
+// lists is one the KMS accepts, and a build listed only in a later epoch is
+// refused here until a release reviews it: stricter, never looser.
 const selAllowedComposeHashes = "2f6622e5"
 
 // BaseRPCs are public Base mainnet (chain 8453) endpoints run by different
@@ -134,7 +139,7 @@ collect:
 		}
 	}
 	if yes < quorum {
-		return false, fmt.Errorf("aci: could not read the app's on-chain allowlist (%d of %d endpoints answered, need %d): %s", yes, len(c.RPCs), c.Quorum, strings.Join(errs, "; "))
+		return false, fmt.Errorf("aci: could not read the app's on-chain allowlist (%d of %d endpoints said listed, need %d): %s", yes, len(c.RPCs), quorum, strings.Join(errs, "; "))
 	}
 	return true, nil
 }
@@ -177,7 +182,7 @@ func ethCallBool(ctx context.Context, client *http.Client, url string, call []by
 func matchApp(apps []App, m Measurements, ev rtmr3) *App {
 	for i := range apps {
 		a := &apps[i]
-		if a.AppID != ev.appID || ev.keyProvider.Name != "kms" || a.KMS != ev.keyProvider.ID {
+		if a.AppID == "" || a.AppID != ev.appID || ev.keyProvider != `{"name":"kms","id":"`+a.KMS+`"}` {
 			continue
 		}
 		for _, os := range a.OS {

@@ -437,15 +437,15 @@ func (p Policy) accepts(m Measurements) bool {
 type rtmr3 struct {
 	compose     string // compose-hash, hex
 	appID       string // app-id, hex
-	keyProvider struct {
-		Name string `json:"name"`
-		ID   string `json:"id"`
-	}
+	keyProvider string // key-provider payload as is, e.g. {"name":"kms","id":"…"}
 }
 
 // replayRTMR3 extends the IMR 3 events of a dstack event log, checks each
 // event's digest and the result against the quote, and returns the payloads
-// of the compose-hash, app-id and key-provider events.
+// of the compose-hash, app-id and key-provider events. The OS records those
+// three before system-ready, when the app starts; on dstack 0.5 the app can
+// extend RTMR3 itself, so one of those names after system-ready, or twice, is
+// refused.
 func replayRTMR3(log string, want []byte) (rtmr3, error) {
 	var out rtmr3
 	seen := map[string]bool{}
@@ -483,17 +483,20 @@ func replayRTMR3(log string, want []byte) (rtmr3, error) {
 			if seen[e.Event] {
 				return out, fmt.Errorf("aci: two %s events", e.Event)
 			}
-			seen[e.Event] = true
+			if seen["system-ready"] {
+				return out, fmt.Errorf("aci: %s event after system-ready", e.Event)
+			}
 		}
+		seen[e.Event] = true
 		switch e.Event {
 		case "compose-hash":
 			out.compose = hex.EncodeToString(payload)
 		case "app-id":
 			out.appID = hex.EncodeToString(payload)
 		case "key-provider":
-			// Read only to match an App; a report without one is still
-			// checked against the reviewed list.
-			json.Unmarshal(payload, &out.keyProvider)
+			// Matched byte for byte against an App's KMS; a report without
+			// one is still checked against the reviewed list.
+			out.keyProvider = string(payload)
 		}
 	}
 	if !bytes.Equal(rtmr, want) {

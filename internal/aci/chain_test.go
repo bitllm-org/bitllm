@@ -2,6 +2,10 @@ package aci
 
 import (
 	"context"
+	"crypto/sha512"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -143,5 +147,75 @@ func TestChainAllowlistQuorum(t *testing.T) {
 	}
 	if _, err := (&ChainAllowlist{Quorum: 1}).ComposeAllowed(context.Background(), "zz", compose9bbd127); err == nil {
 		t.Fatal("bad app id accepted")
+	}
+}
+
+// TestMatchAppExactKeyProvider: the key-provider payload must be exactly the
+// one the OS writes for the App's KMS.
+func TestMatchAppExactKeyProvider(t *testing.T) {
+	a := DefaultPolicy.Apps[0]
+	m := Measurements{MRTD: a.OS[0].MRTD, RTMR1: a.OS[0].RTMR1, RTMR2: a.OS[0].RTMR2}
+	good := `{"name":"kms","id":"` + a.KMS + `"}`
+	for kp, want := range map[string]bool{
+		good: true,
+		`{"name":"kms","id":"` + a.KMS + `","x":1}`:                      false,
+		`{"name":"KMS","id":"` + a.KMS + `"}`:                            false,
+		`{"id":"` + a.KMS + `","name":"kms"}`:                            false,
+		`{"name":"kms","id":"` + a.KMS + `","name":"kms","id":"` + a.KMS: false,
+		"": false,
+	} {
+		if got := matchApp(DefaultPolicy.Apps, m, rtmr3{appID: a.AppID, keyProvider: kp}) != nil; got != want {
+			t.Errorf("key-provider %.60q: match %v, want %v", kp, got, want)
+		}
+	}
+	if matchApp([]App{{OS: a.OS, KMS: a.KMS}}, m, rtmr3{keyProvider: good}) != nil {
+		t.Error("empty app id matched")
+	}
+}
+
+// TestReplayRefusesLateAppEvents: on dstack 0.5 the app can extend RTMR3
+// itself, so an app-id or key-provider after system-ready is refused even
+// when the log replays.
+func TestReplayRefusesLateAppEvents(t *testing.T) {
+	raw, err := os.ReadFile("testdata/redpill-attestation-9bbd127.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r Report
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
+	}
+	var events []map[string]any
+	if err := json.Unmarshal([]byte(r.Attestation.Evidence.EventLog), &events); err != nil {
+		t.Fatal(err)
+	}
+	replay := func(evs []map[string]any) ([]byte, string) {
+		rtmr := make([]byte, 48)
+		for _, e := range evs {
+			if e["imr"].(float64) != 3 {
+				continue
+			}
+			d, _ := hex.DecodeString(e["digest"].(string))
+			x := sha512.Sum384(append(rtmr, d...))
+			rtmr = x[:]
+		}
+		b, _ := json.Marshal(evs)
+		return rtmr, string(b)
+	}
+	if want, log := replay(events); true {
+		if ev, err := replayRTMR3(log, want); err != nil || ev.appID == "" || ev.keyProvider == "" {
+			t.Fatalf("saved log: %v %+v", err, ev)
+		}
+	}
+	for _, name := range []string{"app-id", "key-provider", "compose-hash"} {
+		payload := hex.EncodeToString([]byte("forged"))
+		h := sha512.New384()
+		binary.Write(h, binary.LittleEndian, uint32(0x08000001))
+		h.Write([]byte(":" + name + ":forged"))
+		late := map[string]any{"imr": 3.0, "event_type": float64(0x08000001), "digest": hex.EncodeToString(h.Sum(nil)), "event": name, "event_payload": payload}
+		want, log := replay(append(append([]map[string]any{}, events...), late))
+		if _, err := replayRTMR3(log, want); err == nil || !strings.Contains(err.Error(), "two "+name) && !strings.Contains(err.Error(), "after system-ready") {
+			t.Fatalf("%s after system-ready: %v", name, err)
+		}
 	}
 }
