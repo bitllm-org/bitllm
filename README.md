@@ -345,6 +345,18 @@ The four values are the TEE's measurements in hex. When a node meets a build it 
 refusal and the log line end with that build's entry, ready to paste. Your prompts are sealed to
 whatever you list, so add a build only after reading the compose file its hash stands for.
 
+A gateway's operator changes its build from time to time. For Phala's gateway (`tee.redpill.ai`) a
+node does not wait for a release to catch up: it also accepts a build of that gateway, on a dstack
+OS image the release lists and under Phala's KMS, while the gateway's app contract on Base lists its
+compose hash. That list is the one Phala's own KMS checks before it gives the gateway its keys, and
+every change to it is a public transaction. This means trusting Phala, whose multisig controls the
+list, with what that gateway runs, not only bitllm's review of it. The node reads it from several public Base endpoints and
+needs two of them to agree. Such a build shows `trust=onchain` in `X-BitLLM-TEE` and in
+`GET /status` until a release has read it and lists it, which then shows `trust=reviewed`. If you
+want only builds a release has reviewed, start with `--tee-reviewed-only`: a tee/ model then stops
+working each time Phala rolls out a build, until you update. A new dstack OS image still needs a
+release.
+
 A model you share stays on your machine: your gateway answers it from your own server, for free. If
 your server is down, the gateway answers 503. `--peer-fallback` opts in to using peers instead, and
 those peers can read the prompts.

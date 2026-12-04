@@ -134,3 +134,39 @@ func TestLiveSealedChat(t *testing.T) {
 		}
 	}
 }
+
+// TestLiveChainAllowlist reads Phala's app contract on Base: the 9bbd127
+// build is listed, a made-up hash is not.
+func TestLiveChainAllowlist(t *testing.T) {
+	app := DefaultPolicy.Apps[0].AppID
+	ok, err := DefaultChain.ComposeAllowed(t.Context(), app, "e9d893dc8e30a91fab7bda1563419301fe625b85309f34c1ee4363c100c99ace")
+	if err != nil || !ok {
+		t.Fatalf("listed build: %v %v", ok, err)
+	}
+	ok, err = DefaultChain.ComposeAllowed(t.Context(), app, strings.Repeat("ab", 32))
+	if err != nil || ok {
+		t.Fatalf("made-up build: %v %v", ok, err)
+	}
+}
+
+// TestLiveOnchainOnly verifies the live gateway with no reviewed builds, the
+// way a release that predates Phala's current build does.
+func TestLiveOnchainOnly(t *testing.T) {
+	n := make([]byte, 32)
+	rand.Read(n)
+	nonce := hex.EncodeToString(n)
+	resp, err := http.Get(liveBase + "/aci/attestation?nonce=" + nonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, MaxReport))
+	v, err := Verify(raw, nonce, time.Now(), Policy{Apps: DefaultPolicy.Apps, Chain: DefaultChain})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Trust != TrustOnchain {
+		t.Fatalf("trust %q", v.Trust)
+	}
+	t.Logf("on-chain verified: commit %s compose %s", v.RepoCommit, v.ComposeHash)
+}

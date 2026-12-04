@@ -264,7 +264,7 @@ func (n *Node) teeKeyOf(ctx context.Context, p peer.ID, offer string) (*aci.Veri
 		}
 		return nil, err
 	}
-	log.Printf("verified the TEE behind %s at %s: build %s, keyset %.24s…, Intel TCB %s, valid until %s", offer, p, v.RepoCommit, v.Digest, tcbOr(v.TCB), v.NotAfter.Format(time.DateOnly))
+	log.Printf("verified the TEE behind %s at %s: build %s (%s), keyset %.24s…, Intel TCB %s, valid until %s", offer, p, v.RepoCommit, trustNote(v), v.Digest, tcbOr(v.TCB), v.NotAfter.Format(time.DateOnly))
 	return v, nil
 }
 
@@ -284,8 +284,17 @@ const teeHeader = "X-BitLLM-TEE"
 
 // teeSummary is the X-BitLLM-TEE value for an answer sealed to v.
 func teeSummary(v *aci.Verified) string {
-	return fmt.Sprintf("verified; e2ee=%s; tcb=%s; build=%s; compose=%s; keyset=%s; valid_until=%s",
-		v.E2EE(), tcbOr(v.TCB), v.RepoCommit, v.ComposeHash, v.Digest, v.NotAfter.UTC().Format(time.RFC3339))
+	return fmt.Sprintf("verified; e2ee=%s; tcb=%s; trust=%s; build=%s; compose=%s; keyset=%s; valid_until=%s",
+		v.E2EE(), tcbOr(v.TCB), trustOr(v.Trust), v.RepoCommit, v.ComposeHash, v.Digest, v.NotAfter.UTC().Format(time.RFC3339))
+}
+
+// trustOr names why a build was accepted. Tests build a Verified by hand and
+// leave Trust empty; a release-listed build is the only other way in.
+func trustOr(s string) string {
+	if s == "" {
+		return aci.TrustReviewed
+	}
+	return s
 }
 
 // sealNote is what X-BitLLM-TEE adds about the limits of a sealed request.
@@ -364,6 +373,7 @@ func (n *Node) teeStatus() map[string]any {
 			"valid_until": k.v.NotAfter.UTC().Format(time.RFC3339),
 			"e2ee":        k.v.E2EE(),
 			"tcb":         tcbOr(k.v.TCB),
+			"trust":       trustOr(k.v.Trust),
 		}
 	}
 	return out
@@ -606,4 +616,12 @@ func randomHex32() string {
 	b := make([]byte, 32)
 	crand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+// trustNote says in a log line why the build was accepted.
+func trustNote(v *aci.Verified) string {
+	if v.Trust == aci.TrustOnchain {
+		return "not yet reviewed by a bitllm release; listed on chain by " + v.App
+	}
+	return "reviewed by this release"
 }
