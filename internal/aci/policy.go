@@ -19,4 +19,11 @@ var DefaultPolicy = Policy{Accept: []Measurements{
 		RTMR2:       "255b32bf5ea23ac7f1d2b94926a500abb532d6f640d26dd5c07eff7011bac2f271420a433a4c0041cad889009296ffae",
 		ComposeHash: "e5b009c0d5c3dd7bb543d890b935463f49d892deadc6bda341c80ba9e1ae2e08",
 	},
+	{
+		Name:        "private-ai-gateway 9bbd127 on dstack-0.5.15 (tee.redpill.ai, 2026-12-02)",
+		MRTD:        "20038376b145055508e1a8538a864857e8180f989ea8aac4954d432c494872aa48e6946b381fe6bb28d8b9e703ed65d3",
+		RTMR1:       "786417fa26b5d90d1289025506055e511ff09fd608f4727bb3cf159279a52af23117b6248024d0b186aceabebf6f86ec",
+		RTMR2:       "255b32bf5ea23ac7f1d2b94926a500abb532d6f640d26dd5c07eff7011bac2f271420a433a4c0041cad889009296ffae",
+		ComposeHash: "e9d893dc8e30a91fab7bda1563419301fe625b85309f34c1ee4363c100c99ace",
+	},
 }}
