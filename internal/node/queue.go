@@ -83,6 +83,7 @@ type waiter struct {
 	pool     int64         // daily limit of the shared open pool, 0 = none
 	acct     string        // the peer's linked account, "" when it has none
 	maxSlots int32         // per-peer concurrent slot cap when throttled
+	over     bool          // past its daily quota (--spare-over-quota): not bound by the throttled lane's cap
 	maxQ     int           // per-peer queue cap; 0 defaults to maxPerPeerQueue
 	ready    chan struct{} // closed when granted a slot
 	t        ticket
@@ -148,7 +149,7 @@ func (n *Node) nonThrottledWaiterLocked() bool {
 
 // tryTakeLocked takes one slot for a request of class from p, if one fits.
 // The caller holds q.mu.
-func (n *Node) tryTakeLocked(p peer.ID, class int, open bool, peerCap int32) bool {
+func (n *Node) tryTakeLocked(p peer.ID, class int, open, over bool, peerCap int32) bool {
 	if n.inflight.Load() >= int32(n.cfg.Concurrency) {
 		return false
 	}
@@ -161,7 +162,10 @@ func (n *Node) tryTakeLocked(p peer.ID, class int, open bool, peerCap int32) boo
 		return false
 	}
 	if class == classThrottled {
-		if n.throttleInflight >= n.throttleCapLocked() {
+		// The lane cap keeps farms of throttled ids small. A normal node past
+		// its quota is one id: it may use every spare slot, still leaving the
+		// reserve free and yielding to anyone waiting.
+		if !over && n.throttleInflight >= n.throttleCapLocked() {
 			return false
 		}
 		if n.inflight.Load() >= int32(n.cfg.Concurrency)-n.throttleReserve() {
@@ -329,7 +333,7 @@ func (n *Node) pickLocked() *waiter {
 	if best == nil {
 		return nil
 	}
-	n.tryTakeLocked(best.peer, best.class, best.open, best.maxSlots) // it fits, so this cannot fail
+	n.tryTakeLocked(best.peer, best.class, best.open, best.over, best.maxSlots) // it fits, so this cannot fail
 	best.t.peer, best.t.open = best.peer, best.open
 	best.t.throttle = best.class == classThrottled
 	best.t.start = now
@@ -349,7 +353,7 @@ func (n *Node) fitsLocked(w *waiter) bool {
 		return false
 	}
 	if w.class == classThrottled {
-		if n.throttleInflight >= n.throttleCapLocked() {
+		if !w.over && n.throttleInflight >= n.throttleCapLocked() {
 			return false
 		}
 		if n.inflight.Load() >= int32(n.cfg.Concurrency)-n.throttleReserve() {

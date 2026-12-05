@@ -73,3 +73,41 @@ func TestSpareOverQuota(t *testing.T) {
 		t.Fatalf("throttled node past its cap should be refused, got %d", st)
 	}
 }
+
+// On an idle 12-slot server a node past its quota is not held to the
+// throttled lane's farm cap: it gets every spare slot up to its per-peer
+// share, leaving only the reserve for normal users.
+func TestSpareOverQuotaBeyondLaneCap(t *testing.T) {
+	heavy := peer.ID("12D3KooWHeavyUser")
+	other := peer.ID("12D3KooWOtherUser")
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
+	cfg := Config{Concurrency: 12, Open: true, OpenSlots: 8, FreeDaily: 1000, OpenDaily: 1_000_000, SpareOverQuota: true}
+	n := testNode(t, t.Context(), cfg)
+	n.quota.Add("node:"+heavy.String(), 1000, now)
+	laneCap := n.throttleCapLocked()
+	want := min(n.perPeerSlots(), int32(cfg.Concurrency)-n.throttleReserve())
+	if want <= laneCap {
+		t.Fatalf("test needs per-peer share %d above lane cap %d", want, laneCap)
+	}
+	var held []admission
+	for range 12 {
+		if st, _, b := n.admitWithAddr(heavy, "", "m", now, 0, 500); st == 0 {
+			held = append(held, b)
+		}
+	}
+	if int32(len(held)) != want {
+		t.Fatalf("over-quota node got %d slots at once, want %d (lane cap %d)", len(held), want, laneCap)
+	}
+	// A normal peer still gets a slot at once from the reserve.
+	if st, _, b := n.admitWithAddr(other, "", "m", now, 0, 500); st != 0 {
+		t.Fatalf("normal peer should be served at once, got %d", st)
+	} else {
+		n.done(b.t, 0, now)
+	}
+	for _, b := range held {
+		n.done(b.t, 0, now)
+	}
+	if n.throttleInflight != 0 || n.inflight.Load() != 0 {
+		t.Fatalf("slots leaked: throttled %d inflight %d", n.throttleInflight, n.inflight.Load())
+	}
+}

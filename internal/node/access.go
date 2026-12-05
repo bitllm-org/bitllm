@@ -267,7 +267,8 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 		// waiting. Its credits still count, the shared pool is not charged.
 		class, open = classThrottled, false
 		t.throttle, t.open, t.overQuota = true, false, true
-		// The lane's own cap bounds it; agent clients send several at once.
+		// Spare slots bound it (all but the reserve), not the lane cap meant
+		// for farms; agent clients send several at once.
 		peerCap = n.perPeerSlots()
 		peerQueueCap = 4
 		reserved, ok = 0, true
@@ -288,7 +289,7 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	// Grant whoever already waits and fits, so a new request cannot take
 	// the slot a queued one was about to get. After this no waiter fits.
 	n.dispatchLocked()
-	if n.tryTakeLocked(remote, class, open, peerCap) {
+	if n.tryTakeLocked(remote, class, open, t.overQuota, peerCap) {
 		n.qmu.Unlock()
 		return 0, "", admission{t: t}
 	}
@@ -313,7 +314,7 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	}
 	w := &waiter{peer: remote, model: model, class: class, at: now,
 		key: t.key, limit: t.limit, amount: amount, open: open, pool: t.poolLimit,
-		acct: account, maxSlots: peerCap, maxQ: peerQueueCap, ready: make(chan struct{})}
+		acct: account, maxSlots: peerCap, over: t.overQuota, maxQ: peerQueueCap, ready: make(chan struct{})}
 	w.t = t
 	victim := n.evictForLocked(w)
 	if !n.enqueueLocked(w) {
