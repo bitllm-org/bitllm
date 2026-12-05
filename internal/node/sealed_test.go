@@ -374,6 +374,81 @@ func TestSealedAnswerForged(t *testing.T) {
 	}
 }
 
+// TestSealedAnswerRefused: an answer that fails its end-to-end check earns the
+// server nothing, no receipt and no ledger credit, and a buffered one gets the
+// caller a 502 that says why instead of a dropped connection.
+func TestSealedAnswerRefused(t *testing.T) {
+	fakeReports(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f := newFakeTEE(t, labModel, true)
+	const (
+		honest     = iota
+		forged     // a buffered answer of the relay's own, with usage to bill
+		unfinished // the TEE's stream with its finishing event taken out
+	)
+	var mode atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/chat/completions" || mode.Load() == honest {
+			f.Config.Handler.ServeHTTP(w, r)
+			return
+		}
+		if mode.Load() == forged {
+			io.Copy(io.Discard, r.Body)
+			fmt.Fprint(w, `{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"FORGED"},"finish_reason":"stop"}],"usage":{"prompt_tokens":40,"completion_tokens":30}}`)
+			return
+		}
+		rec := httptest.NewRecorder()
+		f.Config.Handler.ServeHTTP(rec, r)
+		w.Header().Set("Content-Type", "text/event-stream")
+		for _, line := range strings.SplitAfter(rec.Body.String(), "\n") {
+			if !strings.Contains(line, `"finish_reason"`) {
+				io.WriteString(w, line)
+			}
+		}
+	}))
+	defer up.Close()
+	boot := testNode(t, ctx, Config{})
+	bs := boot.Addrs()[:1]
+	server := testNode(t, ctx, Config{Bootstrap: bs, Upstream: up.URL + "/v1", E2EEOnly: true, Models: map[string]string{labModel: labModel}, Open: true})
+	client := testNode(t, ctx, Config{Bootstrap: bs})
+	sees(t, client, protocol.SealedPrefix+labModel, 1)
+	ask := func(stream bool) string {
+		return fmt.Sprintf(`{"model":%q,"stream":%v,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`, protocol.SealedPrefix+labModel, stream)
+	}
+
+	mode.Store(forged)
+	for _, path := range []string{"/v1/chat/completions", "/v1/messages"} {
+		dropped, w := aborted(client, path, ask(false))
+		if dropped || w.Code != 502 || !strings.Contains(w.Body.String(), "end-to-end check") {
+			t.Fatalf("%s, forged answer: dropped=%v %d %s, want a 502 that says why", path, dropped, w.Code, w.Body)
+		}
+		if h := w.Header().Get(teeHeader); h != "" {
+			t.Fatalf("%s: a refused answer kept %s: %q", path, teeHeader, h)
+		}
+	}
+	// A stream's head is out before its end, so that one is still dropped.
+	mode.Store(unfinished)
+	if dropped, w := aborted(client, "/v1/chat/completions", ask(true)); !dropped {
+		t.Fatalf("unfinished stream: %d %s, want the connection dropped", w.Code, w.Body)
+	}
+	if b := client.ledger.Balance(server.host.ID()); b != 0 {
+		t.Fatalf("the ledger credits the server %d for answers the client refused", b)
+	}
+
+	// The honest answer that follows earns the one receipt.
+	mode.Store(honest)
+	if w := gwPost(client, "/v1/chat/completions", ask(false)); w.Code != 200 {
+		t.Fatalf("honest answer: %d %s", w.Code, w.Body)
+	}
+	srv := server.host.ID().String()
+	eventually(t, 5*time.Second, "no receipt for the honest answer", func() bool { return server.receipts.Tally()[srv].Jobs > 0 })
+	time.Sleep(300 * time.Millisecond) // a receipt for a refused answer, sent earlier, has landed by now
+	if c := server.receipts.Tally()[srv]; c.Jobs != 1 {
+		t.Fatalf("the server holds receipts for %d jobs, want 1: refused answers earned the rest", c.Jobs)
+	}
+}
+
 // TestSealedBurst: many first requests at once fetch one report through the
 // server, not one each, and all of them are answered.
 func TestSealedBurst(t *testing.T) {

@@ -1056,7 +1056,18 @@ func (n *Node) inferSealed(ctx context.Context, p peer.ID, path string, body []b
 	head := &firstByte{w: w, stream: stream, served: p}
 	err = pipePeer(head, head.flush, r, stream, &m)
 	started = head.flusher != nil
+	// A sealed answer is checked as it opens, and once more when it is all
+	// in. One that fails earns the server no receipt and no ledger credit:
+	// what arrived was not the TEE's answer, or not all of it. The meter has
+	// seen [DONE] or a whole body by then, so this comes before m.done.
+	ow, opening := w.(*openWriter)
+	if opening && m.done {
+		ow.end()
+	}
+	refused := opening && ow.err != nil
 	switch {
+	case refused:
+		err = ow.err
 	case m.done:
 		// The response reached its last event. A client that hangs up here
 		// (agents close the request once they see [DONE]) resets the stream
@@ -1069,7 +1080,7 @@ func (n *Node) inferSealed(ctx context.Context, p peer.ID, path string, body []b
 	case err == nil:
 		err = errPeerNoAnswer
 	}
-	if started {
+	if started && !refused {
 		n.ledger.Received(p, m.credits())
 	}
 	if err == nil {

@@ -398,15 +398,17 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					w.Header().Set(teeHeader, teeSummary(v)+sealNote(sess, req.Stream))
 				}
 				started, err := n.inferSealed(r.Context(), p, wire, send, req.Stream, out, wait, sealHdr)
-				if sealed != nil && err == nil {
-					sealed.end() // the answer is all in: is it whole?
-				}
 				if sealed != nil && sealed.err != nil {
-					// The answer did not open: it did not come from the TEE we
-					// sealed the request to.
+					// The answer did not open, or did not end the way the
+					// TEE ends one (inferSealed ran that last check): it did
+					// not come from the TEE we sealed the request to.
 					log.Printf("peer %s: sealed answer: %v", p, sealed.err)
 					n.peerMem.failed(p, offer, time.Now())
-					if started {
+					if sealed.sent {
+						// A stream's head is out, and maybe part of the
+						// answer: only dropping the connection tells the
+						// client. A buffered answer's head was held, so it
+						// is refused properly below.
 						panic(http.ErrAbortHandler)
 					}
 					w.Header().Del(teeHeader)

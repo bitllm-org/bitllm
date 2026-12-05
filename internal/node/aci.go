@@ -475,13 +475,28 @@ func sealRequest(v *aci.Verified, model string, body []byte, limit int) ([]byte,
 }
 
 // openWriter opens a sealed answer on its way to the local client. A field
-// that does not open stops the answer: err says why.
+// that does not open stops the answer: err says why. A buffered answer's head
+// is held until the answer has opened, so one that does not open can still be
+// refused with a 502 that says why. A streamed answer's head goes out at once.
 type openWriter struct {
 	http.ResponseWriter
 	sess   *aci.Session
 	stream bool
 	buf    []byte
 	err    error
+	head   int  // the status of a buffered answer, held until it opens
+	sent   bool // the head went out to the local client
+}
+
+// WriteHeader holds a buffered answer's status until Write has opened the
+// answer.
+func (o *openWriter) WriteHeader(code int) {
+	if !o.stream && !o.sent {
+		o.head = code
+		return
+	}
+	o.sent = true
+	o.ResponseWriter.WriteHeader(code)
 }
 
 func (o *openWriter) Write(b []byte) (int, error) {
@@ -495,11 +510,16 @@ func (o *openWriter) Write(b []byte) (int, error) {
 			o.err = err
 			return 0, err
 		}
+		o.sent = true
+		if o.head != 0 {
+			o.ResponseWriter.WriteHeader(o.head)
+		}
 		if _, err := o.ResponseWriter.Write(out); err != nil {
 			return 0, err
 		}
 		return len(b), nil
 	}
+	o.sent = true
 	o.buf = append(o.buf, b...)
 	for {
 		i := bytes.IndexByte(o.buf, '\n')
@@ -538,6 +558,9 @@ func (o *openWriter) end() {
 }
 
 func (o *openWriter) Flush() {
+	if !o.stream && !o.sent {
+		return // a flush would send the head we hold
+	}
 	if f, ok := o.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
