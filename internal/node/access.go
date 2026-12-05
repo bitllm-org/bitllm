@@ -267,10 +267,10 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 		// waiting. Its credits still count, the shared pool is not charged.
 		class, open = classThrottled, false
 		t.throttle, t.open, t.overQuota = true, false, true
-		// Spare slots bound it (all but the reserve), not the lane cap meant
-		// for farms; agent clients send several at once.
+		// Spare slots bound it (all but the reserve), not the lane cap or a
+		// per-peer cap meant for farms; it queues like a normal peer.
 		peerCap = n.perPeerSlots()
-		peerQueueCap = 4
+		peerQueueCap = maxPerPeerQueue
 		reserved, ok = 0, true
 		n.refused.overQuota.Add(1)
 	}
