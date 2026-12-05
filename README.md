@@ -392,6 +392,38 @@ curl localhost:7778/credits       # credits per serving peer
 The node keeps its last 500 log lines in a ring buffer for `/logs`, and still writes every line
 to stderr, so nothing changes for a log file, `journalctl`, or a `tee` in your terminal.
 
+### Stop and start sharing
+
+You can stop sharing without stopping the node, and see what each stretch of sharing did:
+
+```bash
+bitllm share        # on or off, and what this session has done so far
+bitllm share off    # stop taking peers' requests, and print what the session did
+bitllm share on     # share again; a new session starts
+```
+
+Off, the node keeps running: your own requests through the gateway still work, and the network
+stops listing your models within one announce (10 s). A peer that still has your node from an
+earlier announce gets a refusal and asks another server. Jobs already running finish, and count
+in the session that just ended.
+
+A session runs from `on` to `off`, or from the node's first start if you never switched. `off`
+reports how many jobs the node finished for peers, for how many nodes and how many owners (nodes
+linked to one account count once, see [Accounts](#accounts)), with the tokens in and out and the
+credits. The switch and the open session are kept in `~/.bitllm/share.json`, so a restart
+neither undoes `off` nor loses the count. Only counts are kept, never prompts or answers.
+
+The same switch over HTTP, for scripts and agents:
+
+```bash
+curl localhost:7778/share                              # on or off, the open session, the last one
+curl -X POST localhost:7778/share -d '{"on":false}'    # off; the answer has the closed session
+curl -X POST localhost:7778/share -d '{"on":true}'
+```
+
+With `--gateway-key`, curl needs `-H "Authorization: Bearer KEY"`; `bitllm share` reads
+`$BITLLM_GATEWAY_KEY`.
+
 ### Keep it running
 
 In tmux, if you want a terminal you can detach from and come back to:

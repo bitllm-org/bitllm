@@ -61,6 +61,8 @@ func (n *Node) Gateway() http.Handler {
 		w.Write(assets.UI)
 	})
 	mux.HandleFunc("GET /status", n.status)
+	mux.HandleFunc("GET /share", n.shareGet)
+	mux.HandleFunc("POST /share", n.sharePost)
 	mux.HandleFunc("GET /queue", n.queueView)
 	mux.HandleFunc("GET /network", n.network)
 	mux.HandleFunc("GET /logs", n.logs)
@@ -572,6 +574,7 @@ func (n *Node) status(w http.ResponseWriter, r *http.Request) {
 		"conns":       conns,
 		"serving":     serving,
 		"upstream_up": n.cfg.Upstream != "" && n.upOK.Load(),
+		"sharing":     n.cfg.Upstream != "" && !n.share.isOff(), // GET /share has the session's count
 		"inflight":    n.inflight.Load(),
 		"queued":      n.queueDepth(),
 		"refusals":    n.refused.snapshot(),

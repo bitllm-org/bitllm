@@ -31,7 +31,7 @@ package per domain. Tests live with the package they test.
 
 | path | what it does |
 |---|---|
-| `cmd/bitllm/` | flags, default bootstrap and roots, `bitllm account`, `bitllm invite`, `bitllm hash-model`, `bitllm update`; starts the node and the gateway. The seed list is [docs/bootstrap.md](docs/bootstrap.md) |
+| `cmd/bitllm/` | flags, default bootstrap and roots, `bitllm account`, `bitllm invite`, `bitllm hash-model`, `bitllm update`, `bitllm share`; starts the node and the gateway. The seed list is [docs/bootstrap.md](docs/bootstrap.md) |
 | `internal/node/` | the running node: libp2p host, DHT, gossip, discovery and relays, the serving queue, inference and the gateway, access rules, receipts, audits, `GET /network`, `GET /logs` |
 | `internal/protocol/` | wire contract: protocol ids, gossip topics, `Announce`, validators, gossip bounds |
 | `internal/account/` | Ethereum-address accounts, signed node claims, the claims store, per-owner credits |
