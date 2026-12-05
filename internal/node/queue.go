@@ -177,7 +177,9 @@ func (n *Node) tryTakeLocked(p peer.ID, class int, open, over bool, peerCap int3
 		if peerCap <= 0 {
 			peerCap = 1
 		}
-		if n.peerSlots[p] >= peerCap {
+		// Past its quota a normal node already yields to anyone waiting, so
+		// a per-peer cap would only leave spare slots idle.
+		if !over && n.peerSlots[p] >= peerCap {
 			return false
 		}
 	} else if lim := n.perPeerSlots(); open && n.openPerPeerSlots() < lim && n.peerSlots[p] >= n.openPerPeerSlots() && n.otherWaiterLocked(p) {
@@ -366,7 +368,7 @@ func (n *Node) fitsLocked(w *waiter) bool {
 		if cap <= 0 {
 			cap = 1
 		}
-		return n.peerSlots[w.peer] < cap
+		return w.over || n.peerSlots[w.peer] < cap
 	}
 	lim := n.perPeerSlots()
 	if w.open {

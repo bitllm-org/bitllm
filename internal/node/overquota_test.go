@@ -75,8 +75,8 @@ func TestSpareOverQuota(t *testing.T) {
 }
 
 // On an idle 12-slot server a node past its quota is not held to the
-// throttled lane's farm cap: it gets every spare slot up to its per-peer
-// share, leaving only the reserve for normal users.
+// throttled lane's farm cap or a per-peer cap: it gets every spare slot,
+// leaving only the reserve for normal users.
 func TestSpareOverQuotaBeyondLaneCap(t *testing.T) {
 	heavy := peer.ID("12D3KooWHeavyUser")
 	other := peer.ID("12D3KooWOtherUser")
@@ -85,9 +85,9 @@ func TestSpareOverQuotaBeyondLaneCap(t *testing.T) {
 	n := testNode(t, t.Context(), cfg)
 	n.quota.Add("node:"+heavy.String(), 1000, now)
 	laneCap := n.throttleCapLocked()
-	want := min(n.perPeerSlots(), int32(cfg.Concurrency)-n.throttleReserve())
+	want := int32(cfg.Concurrency) - n.throttleReserve()
 	if want <= laneCap {
-		t.Fatalf("test needs per-peer share %d above lane cap %d", want, laneCap)
+		t.Fatalf("test needs spare slots %d above lane cap %d", want, laneCap)
 	}
 	var held []admission
 	for range 12 {
