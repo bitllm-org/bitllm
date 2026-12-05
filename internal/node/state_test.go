@@ -380,7 +380,6 @@ func TestSyncContinuesFromACursor(t *testing.T) {
 	root, guest := newEthKey(t), newEthKey(t)
 	seed := testNode(t, ctx, Config{Roots: []string{root.addr}})
 	seed.syncGate.maxReceipts = 3
-	seed.syncGate.every = time.Nanosecond
 	seed.members.Add(root.invite(guest.addr, 1))
 	claimed, _ := claimNode(t, seed, guest)
 	server := seedReceipts(t, seed, 7)
@@ -403,6 +402,7 @@ func TestSyncContinuesFromACursor(t *testing.T) {
 	}
 
 	// Nothing new: no receipts, and the cursor holds.
+	letSyncAgain(seed, client)
 	if added, err := client.syncReceipts(ctx, seed.host.ID()); err != nil || added != 0 {
 		t.Fatalf("second sync: %d receipts, %v", added, err)
 	}
@@ -418,9 +418,21 @@ func TestSyncContinuesFromACursor(t *testing.T) {
 
 	// New receipts come alone.
 	seedReceipts(t, seed, 2)
+	letSyncAgain(seed, client)
 	if added, err := client.syncReceipts(ctx, seed.host.ID()); err != nil || added != 2 {
 		t.Fatalf("third sync: %d receipts, %v", added, err)
 	}
+}
+
+// letSyncAgain lets client sync from seed again at once, as if the gate's
+// interval had passed. Lowering the interval would not do: on Windows the clock
+// moves in ticks, so two syncs can read the same instant and the second is
+// refused even at 1ns.
+func letSyncAgain(seed, client *Node) {
+	g := &seed.syncGate
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	delete(g.last, client.host.ID())
 }
 
 // readResponse opens sync 2.0.0 by hand and reads what comes back.
@@ -454,7 +466,6 @@ func TestSyncWireFormat(t *testing.T) {
 	ctx := t.Context()
 	root, guest := newEthKey(t), newEthKey(t)
 	seed := testNode(t, ctx, Config{Roots: []string{root.addr}})
-	seed.syncGate.every = time.Nanosecond
 	seed.syncGate.maxReceipts = 2
 	seed.members.Add(root.invite(guest.addr, 1))
 	claimNode(t, seed, guest)
@@ -487,7 +498,9 @@ func TestSyncWireFormat(t *testing.T) {
 	if len(lines) != 4 || lines[0]["invite"] == nil || lines[1]["claim"] == nil || lines[2]["receipt"] == nil {
 		t.Fatalf("continued: %v", lines)
 	}
-	// A cursor from another store starts over.
+	// A cursor from another store starts over. The last answer did not say
+	// more, so this is a new sync.
+	letSyncAgain(seed, client)
 	lines = readResponse(t, client, seed, fmt.Sprintf(`{"since":%d,"cursor_id":"other"}`+"\n", *end.Cursor))
 	if len(lines) != 5 {
 		t.Fatalf("another store's cursor: %d lines", len(lines))
