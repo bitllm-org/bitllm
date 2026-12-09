@@ -25,7 +25,12 @@ func writeDataFile(t *testing.T, n *Node, name, body string) {
 	if err := os.WriteFile(filepath.Join(n.cfg.DataDir, name), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	n.denyFile.checked, n.markers.checked = n.denyFile.checked.AddDate(-1, 0, 0), n.markers.checked.AddDate(-1, 0, 0)
+	n.denyFile.mu.Lock()
+	n.denyFile.checked = n.denyFile.checked.AddDate(-1, 0, 0)
+	n.denyFile.mu.Unlock()
+	n.markers.mu.Lock()
+	n.markers.checked = n.markers.checked.AddDate(-1, 0, 0)
+	n.markers.mu.Unlock()
 }
 
 // deny.txt takes CIDR ranges as well as single addresses, for direct
@@ -103,7 +108,9 @@ func TestDenyMarker(t *testing.T) {
 	p := randomPeer(t)
 	n.denyForMarker(p, "sheerid-svc")
 	n.denyForMarker(p, "sheerid-svc")
+	n.denyFile.mu.Lock()
 	n.denyFile.checked = n.denyFile.checked.AddDate(-1, 0, 0)
+	n.denyFile.mu.Unlock()
 	if !n.fileDenied(p, "") {
 		t.Fatal("marker hit did not deny the node")
 	}
