@@ -778,6 +778,14 @@ func (n *Node) handleInfer(s network.Stream) {
 	if !n.cfg.E2EEOnly {
 		sealed = nil // our server does not open sealed requests; pass nothing on
 	}
+	if sealed == nil {
+		if k := n.markerHit(req.Body); k != "" {
+			n.denyForMarker(remote, k)
+			n.refused.deny.Add(1)
+			reply(403, msgDenied)
+			return
+		}
+	}
 	if sealedUnchanged(sealed) && n.cfg.MaxTokens > 0 {
 		// Said now, before the request waits for a slot: a client that does
 		// not know this server's limit yet learns it from this refusal and

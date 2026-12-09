@@ -212,6 +212,7 @@ type Node struct {
 	refused          refusals     // why this server refused requests, for /status
 	attributionMu    sync.Mutex   // serializes appends to and rotation of attribution.jsonl
 	denyFile         denyFile     // deny.txt, reread when it changes
+	markers          denyMarkers  // deny-markers.txt, reread when it changes
 	throttleFile     throttleFile // throttle.txt, reread when it changes
 	rep              reputation   // firstseen.json: probation and graduation
 
@@ -381,6 +382,7 @@ func New(ctx context.Context, cfg Config) (*Node, error) {
 	if n.limits != nil {
 		opts = append(opts, n.limits.options()...)
 	}
+	opts = append(opts, libp2p.ConnectionGater(denyGater{n}))
 	if len(cfg.Listen) > 0 {
 		opts = append(opts, libp2p.ListenAddrStrings(cfg.Listen...))
 	} else {
