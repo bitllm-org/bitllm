@@ -235,6 +235,30 @@ curl localhost:7778/credits       # 每个服务节点的积分
 
 节点在内存里保留最后 500 行日志给 `/logs`，同时照常写 stderr，所以日志文件、`journalctl`、终端里的 `tee` 都不受影响。
 
+### 暂停和恢复分享
+
+不用停节点也能停止分享，还能看到每一段分享做了什么：
+
+```bash
+bitllm share        # 开着还是关着，以及这一段到现在做了什么
+bitllm share off    # 不再接别人的请求，并打印这一段做了什么
+bitllm share on     # 重新分享，开始新的一段
+```
+
+关掉之后节点照常运行：你自己通过网关发的请求照样能用，网络在一次 announce（10 秒）之内就不再列出你的模型。还拿着你早先 announce 的节点会收到拒绝，转去问别的服务方。已经在跑的任务会跑完，算进刚结束的那一段。
+
+一段从 `on` 开始到 `off` 结束，没切换过的话从节点第一次启动算起。`off` 会报告节点给别人完成了多少任务、服务了多少个节点和多少个主人（关联到同一个账户的节点算一个，见[账户](#账户)），还有输入和输出的 token 数和积分。开关和正在进行的那一段存在 `~/.bitllm/share.json`，所以重启既不会撤销 `off`，也不会丢掉计数。只存数字，不存任何提示词或回答。
+
+同一个开关也能用 HTTP 调，方便脚本和 agent：
+
+```bash
+curl localhost:7778/share                              # 开没开、正在进行的这一段、上一段
+curl -X POST localhost:7778/share -d '{"on":false}'    # 关掉；返回结果里有刚结束的那一段
+curl -X POST localhost:7778/share -d '{"on":true}'
+```
+
+网关用了 `--gateway-key` 的话，curl 要加 `-H "Authorization: Bearer KEY"`；`bitllm share` 会读 `$BITLLM_GATEWAY_KEY`。
+
 ### 让它一直运行
 
 想有个能 detach 再回来的终端，用 tmux：

@@ -144,6 +144,7 @@ type Node struct {
 	teeBusy      map[peer.ID]chan struct{} // closed when the report being fetched through that server is in
 	teeCaps      map[peer.ID]int           // the token limit a sealed server named when it refused a request (gateway)
 	seen         *firstSeen                // when each node first asked us for work (--new-daily)
+	share        *shareSwitch              // the operator's switch for sharing, and what each session did (share.go)
 	host         host.Host
 	dht          *dht.IpfsDHT
 	topic        *pubsub.Topic
@@ -455,6 +456,8 @@ func New(ctx context.Context, cfg Config) (*Node, error) {
 	}
 	n.claims = account.OpenClaims(filepath.Join(cfg.DataDir, "claims.json"))
 	n.quota = quota.Open(filepath.Join(cfg.DataDir, "quota.json"))
+	n.share = openShare(filepath.Join(cfg.DataDir, "share.json"), time.Now())
+	n.closers = append(n.closers, func() { n.share.save.Close() })
 	if cfg.NewDaily > 0 {
 		n.seen = openFirstSeen(filepath.Join(cfg.DataDir, "seen.json"))
 		n.closers = append(n.closers, func() { n.seen.Close() })
@@ -786,7 +789,9 @@ func (n *Node) announceLoop(ctx context.Context) {
 		}
 		free, slots, clamped := announcedSlots(n.cfg.Concurrency, int(n.inflight.Load()))
 		a := protocol.Announce{Version: Version, Models: []string{}, Free: free, Max: slots, Q: n.queueDepth(), Relay: n.cfg.DHTServer || n.cfg.Public}
-		if n.upOK.Load() {
+		// With sharing off (share.go) the node withdraws its models the way it
+		// does while its upstream is down.
+		if n.upOK.Load() && !n.share.isOff() {
 			a.Models = n.modelNames()
 			if n.cfg.AuditServe && !probed {
 				scorable, probed = n.probeScoring(ctx), true
