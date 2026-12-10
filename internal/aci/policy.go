@@ -34,6 +34,13 @@ var DefaultPolicy = Policy{Apps: phalaApps, Chain: DefaultChain, Accept: []Measu
 		RTMR2:       "255b32bf5ea23ac7f1d2b94926a500abb532d6f640d26dd5c07eff7011bac2f271420a433a4c0041cad889009296ffae",
 		ComposeHash: "e9d893dc8e30a91fab7bda1563419301fe625b85309f34c1ee4363c100c99ace",
 	},
+	{
+		Name:        "private-ai-gateway be2eb41 on dstack-0.5.15 (tee.redpill.ai, 2026-12-08)",
+		MRTD:        "20038376b145055508e1a8538a864857e8180f989ea8aac4954d432c494872aa48e6946b381fe6bb28d8b9e703ed65d3",
+		RTMR1:       "786417fa26b5d90d1289025506055e511ff09fd608f4727bb3cf159279a52af23117b6248024d0b186aceabebf6f86ec",
+		RTMR2:       "255b32bf5ea23ac7f1d2b94926a500abb532d6f640d26dd5c07eff7011bac2f271420a433a4c0041cad889009296ffae",
+		ComposeHash: "86024c7ab23ad594a0dd03dbb89868e028b048f6819f6863c03c7f15acefacc1",
+	},
 }}
 
 // phalaApps is Phala's RedPill gateway (tee.redpill.ai, inference.phala.com,
