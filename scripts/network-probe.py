@@ -22,6 +22,7 @@ import concurrent.futures
 import datetime
 import json
 import random
+import re
 import sys
 import time
 import urllib.error
@@ -33,6 +34,7 @@ MAX_PER_RUN = 12       # model names are free to announce, so a run has a limit
 WORKERS = 6
 TIMEOUT = 20           # seconds for one request
 MAX_REPLY = 1 << 20
+DIAG = 2500
 
 UTC = datetime.timezone.utc
 
@@ -74,6 +76,14 @@ def due(view, old, now):
     return [i for _, i in sorted(waiting)[:MAX_PER_RUN]]
 
 
+def redacted(text):
+    """An error for the job's public log, without peer ids or addresses."""
+    text = re.sub(r"/(ip4|ip6|dns[a-z0-9]*)/[^/ ]+", r"/\1/X", text)
+    text = re.sub(r"12D3Koo\w+", "PEER", text)
+    text = re.sub(r"(\d{1,3}\.){3}\d{1,3}", "X", text)
+    return " ".join(text.split())
+
+
 def ask(gateway, model):
     """One short request. Returns (state, milliseconds)."""
     # A new number each time, so that a cached answer does not count.
@@ -96,9 +106,12 @@ def ask(gateway, model):
             return "ok", took
         return "failed", None
     except urllib.error.HTTPError as e:
-        e.close()
+        with e:
+            why = e.read(4000).decode("utf-8", "replace")
+        print(f"probe: {json.dumps(model)} {e.code} after {time.monotonic() - start:.1f} s: {redacted(why)[:DIAG]}")
         return ("busy" if e.code == 429 else "failed"), None
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        print(f"probe: {json.dumps(model)} after {time.monotonic() - start:.1f} s: {redacted(str(e))[:DIAG]}")
         return "failed", None
 
 
