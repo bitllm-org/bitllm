@@ -44,7 +44,7 @@ jobs:
           MAP_NODE_KEY: ${{ secrets.MAP_NODE_KEY }}
         run: |
           set -eu
-          mkdir -p -m 700 "$RUNNER_TEMP/bitllm-data"
+          mkdir -m 700 "$RUNNER_TEMP/bitllm-data"
           if [ -n "${MAP_NODE_KEY:-}" ]; then
             (umask 077; printf %s "$MAP_NODE_KEY" | base64 -d > "$RUNNER_TEMP/bitllm-data/identity.key")
           fi
