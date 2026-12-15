@@ -287,7 +287,7 @@ func TestBarePublicNodeIsARelayCandidate(t *testing.T) {
 	defer cancel()
 	seed := testNode(t, ctx, Config{})
 	bs := seed.Addrs()[:1]
-	natted, err := New(ctx, Config{Bootstrap: bs, Private: true, DataDir: t.TempDir(), AnnounceEvery: 300 * time.Millisecond, Upstream: "http://127.0.0.1:1/v1", Models: map[string]string{"m": "m"}})
+	natted, err := New(ctx, Config{Bootstrap: bs, Private: true, DataDir: dataDir(t), AnnounceEvery: 300 * time.Millisecond, Upstream: "http://127.0.0.1:1/v1", Models: map[string]string{"m": "m"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +295,7 @@ func TestBarePublicNodeIsARelayCandidate(t *testing.T) {
 	// After the NATed node, so its first look for peers cannot find this one.
 	time.Sleep(500 * time.Millisecond)
 	bare, err := New(ctx, Config{Bootstrap: bs, Public: true, Listen: []string{"/ip4/127.0.0.1/tcp/0"},
-		DataDir: t.TempDir(), AnnounceEvery: 300 * time.Millisecond})
+		DataDir: dataDir(t), AnnounceEvery: 300 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,7 +365,7 @@ func TestHelloKeepsRelayAnnounce(t *testing.T) {
 	defer cancel()
 	client := testNode(t, ctx, Config{})
 	bare := testNode(t, ctx, Config{Bootstrap: client.Addrs()[:1]})
-	plain, err := New(ctx, Config{Listen: []string{"/ip4/127.0.0.1/tcp/0"}, DataDir: t.TempDir(), AnnounceEvery: time.Hour})
+	plain, err := New(ctx, Config{Listen: []string{"/ip4/127.0.0.1/tcp/0"}, DataDir: dataDir(t), AnnounceEvery: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}

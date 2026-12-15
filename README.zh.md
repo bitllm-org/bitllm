@@ -35,17 +35,17 @@
 - **公网中继**是有入站 TCP/UDP 4001 的节点，用 `--public` 启动。它回答 DHT 查询、给 NAT 节点做中继，但仍然从默认 seed 加入，所以不需要 DNS 记录。它的 announce 带 `relay=true`，autorelay 会把它列为候选；NAT 节点会在 seed 和公网中继上都保留位置，而不是全挤在 seed 上。v0.5.0 之前它必须服务一个模型，因为只有服务节点才会 announce。从 v0.5.0 起不再需要模型，但要等 seed 也升级到 v0.5.0，它的 announce 才会被转发。
 - **seed** 既是公网中继，又列在 `_dnsaddr.bootstrap.bitllm.org` 里，并且用 `--dht-server` 独立启动。它是新节点的首次接触点。一个 seed 就够加入；公网中继让中继容量随网络增长。
 
-发现分两步。二进制先解析 `_dnsaddr.bootstrap.bitllm.org` 拿到 seed 地址，之后模型在哪个节点上、怎么连过去、哪些公网节点能做中继，都由 DHT、gossip 和 relay announce 负责。域名解析不到时，它会再试 `boot.bitllm.org` 后备；两个都不通，节点会自己起一个网络，并打印 join code，另一台机器用 `--bootstrap` 接上就行。
+发现分两步。二进制先解析 `_dnsaddr.bootstrap.bitllm.org` 拿到 seed 地址，之后模型在哪个节点上、怎么连过去、哪些公网节点能做中继，都由 DHT、gossip 和 relay announce 负责。域名解析不到时，它会直接连程序里写好的两个 seed 地址；还是不通，节点会自己起一个网络，并打印 join code，另一台机器用 `--bootstrap` 接上就行。
 
 只有下面这些部分是集中托管的，而且都不在推理链路上：
 
 | 部分 | 放在哪 | 做什么 | 挂了会怎样 |
 |---|---|---|---|
-| DNS 种子列表 | Cloudflare DNS，`_dnsaddr.bootstrap.bitllm.org` | 首次接触时告诉节点有哪些 seed | 有 join code 的节点仍能加入；`boot` 只能补一条缺失的记录，救不了整个 zone |
+| DNS 种子列表 | Cloudflare DNS，`_dnsaddr.bootstrap.bitllm.org` | 首次接触时告诉节点有哪些 seed | 有 join code 的节点仍能加入；能连上程序里写好的 seed 地址的也可以 |
 | 网站和安装脚本 | Cloudflare Worker，bitllm.org | 页面、`install.sh`、`llms.txt` | 已安装的节点照常运行；可以从 GitHub 手动安装 |
 | 发布二进制 | GitHub | 下载、校验和、自动更新 | 新安装和更新暂停 |
 
-其余全是点对点：没有协调者、没有数据库、没有 KV；地图是从 announce 算出来的快照。Cloudflare 只提供 DNS 和静态网站，不转发推理；唯一的例外是通过过渡期 `boot` 隧道中继的流量。DNS 只用来找第一个节点；推理请求从你的网关直接到服务节点，或者经过中继。公网中继不是集中托管的：任何有公网地址的运营者都能跑一台。现在跑 `boot.bitllm.org` 的 Mac mini 只是过渡期的后备，不属于设计的一部分。
+其余全是点对点：没有协调者、没有数据库、没有 KV；地图是从 announce 算出来的快照。Cloudflare 只提供 DNS 和静态网站，不转发推理。DNS 只用来找第一个节点；推理请求从你的网关直接到服务节点，或者经过中继。公网中继不是集中托管的：任何有公网地址的运营者都能跑一台。
 
 ### 每个部分依赖什么
 
@@ -68,7 +68,7 @@ seed 故意做得小而独立：一台在训练、渲染或者干脆关机的 GP
 
 ## 安装并运行
 
-不用端口转发，也不用配置。安装脚本会自动选对版本、核对校验和，装到 `~/.local/bin`（不需要 sudo）。节点通过 DNS 种子列表加入网络，见 [docs/bootstrap.md](docs/bootstrap.md)；在过渡期，解析不到时还会试 `boot.bitllm.org`。两个都不通时，它会自己起一个网络并打印 join code：`bitllm --bootstrap /ip4/.../p2p/...`。
+不用端口转发，也不用配置。安装脚本会自动选对版本、核对校验和，装到 `~/.local/bin`（不需要 sudo）。节点通过 DNS 种子列表加入网络，见 [docs/bootstrap.md](docs/bootstrap.md)；解析不到时，会直接连程序里写好的两个 seed 地址。还是不通时，它会自己起一个网络并打印 join code：`bitllm --bootstrap /ip4/.../p2p/...`。
 
 ```bash
 # macOS（Apple 芯片）、Linux（x86-64、arm64）
@@ -407,7 +407,7 @@ bitllm --public --port 4001 \
 
 [docs/host-a-gpu.md](docs/host-a-gpu.md) 是一台要分享模型的机器的逐步清单，包括判断它能不能同时做公网中继的检查。`deploy/gpu-host.sh` 把服务装在模型服务旁边。
 
-默认列表是 `_dnsaddr.bootstrap.bitllm.org` 的 DNS 种子列表。用 `deploy/seed-dns.py` 发布，新节点通过其中任意一条记录加入。加或撤 seed 是改 DNS，不是发版。DNS 列表和过渡期的 `boot.bitllm.org` 后备都连不上时，节点会自己起一个网络并打印 join code，不会失败。失败行为见 [docs/bootstrap.md](docs/bootstrap.md)，部署清单见 [docs/seed-handoff.md](docs/seed-handoff.md)。
+默认列表是 `_dnsaddr.bootstrap.bitllm.org` 的 DNS 种子列表。用 `deploy/seed-dns.py` 发布，新节点通过其中任意一条记录加入。加或撤 seed 是改 DNS，不是发版。DNS 列表和程序里写好的 seed 地址都连不上时，节点会自己起一个网络并打印 join code，不会失败。失败行为见 [docs/bootstrap.md](docs/bootstrap.md)，部署清单见 [docs/seed-handoff.md](docs/seed-handoff.md)。
 
 没有公网 IP？把它放到一个能过 WebSocket 的 HTTPS 隧道后面（Cloudflare Tunnel，免费）：
 `bitllm --dht-server --ws-port 4002 --announce /dns4/boot.example.org/tcp/443/wss`，隧道指向 `http://127.0.0.1:4002`。别人用

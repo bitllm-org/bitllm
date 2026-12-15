@@ -117,7 +117,7 @@ func TestPublicNodeLimitsInForce(t *testing.T) {
 		t.Fatalf("/status limits = %v, want %+v", got, want)
 	}
 
-	plain, err := New(ctx, Config{Private: true, DataDir: t.TempDir(), AnnounceEvery: time.Hour})
+	plain, err := New(ctx, Config{Private: true, DataDir: dataDir(t), AnnounceEvery: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}

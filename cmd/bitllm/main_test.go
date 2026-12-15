@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/bitllm-org/bitllm/internal/node"
 )
 
 // A join code a remote machine can use: public addresses first, LAN second,
@@ -237,5 +239,16 @@ func TestSignalDuringStartup(t *testing.T) {
 	}
 	if s.serving(func() { t.Error("stop ran") }) {
 		t.Fatal("serving after a signal")
+	}
+}
+
+// A typo in a default seed would only show on a network where DNS fails.
+func TestDefaultBootstrapLiterals(t *testing.T) {
+	infos, err := node.ResolveBootstrap(t.Context(), DefaultBootstrap[1:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(infos) != 2 || len(infos[0].Addrs) != 2 || len(infos[1].Addrs) != 2 {
+		t.Fatalf("want two seeds with two addresses each, got %v", infos)
 	}
 }

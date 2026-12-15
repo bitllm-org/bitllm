@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -78,9 +79,30 @@ func mockUpstream(t *testing.T, model string) *httptest.Server {
 	}))
 }
 
+// dataDir is t.TempDir for a node. A goroutine of a stopped node may still write
+// a state file while the directory is removed, which fails t.TempDir's one try
+// (on Windows, where this was seen).
+func dataDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "bitllm-test-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for range 50 {
+			if err = os.RemoveAll(dir); err == nil {
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Errorf("data directory: %v", err)
+	})
+	return dir
+}
+
 func testNode(t *testing.T, ctx context.Context, cfg Config) *Node {
 	cfg.Listen = []string{"/ip4/127.0.0.1/tcp/0"}
-	cfg.DataDir = t.TempDir()
+	cfg.DataDir = dataDir(t)
 	cfg.DHTServer = true
 	cfg.AnnounceEvery = 300 * time.Millisecond
 	if cfg.Concurrency == 0 {
@@ -105,8 +127,8 @@ func post(n *Node, body string) *httptest.ResponseRecorder {
 const testMnemonic = "test test test test test test test test test test test junk"
 const testAddress = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
 
+// Not parallel: it waits for gossip, which a busy machine can delay past the wait.
 func TestNetwork(t *testing.T) {
-	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
@@ -316,7 +338,7 @@ func TestWebSocketBootstrap(t *testing.T) {
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
 	defer up.Close()
-	boot, err := New(ctx, Config{Listen: []string{"/ip4/127.0.0.1/tcp/0/ws"}, DataDir: t.TempDir(),
+	boot, err := New(ctx, Config{Listen: []string{"/ip4/127.0.0.1/tcp/0/ws"}, DataDir: dataDir(t),
 		DHTServer: true, AnnounceEvery: 300 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)

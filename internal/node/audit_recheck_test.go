@@ -184,7 +184,7 @@ func TestAuditEvictsOldestAtTheCap(t *testing.T) {
 	now := time.Now()
 	key := func(i int) auditKey { return auditKey{peer.ID(fmt.Sprint("p", i)), "m"} }
 	for i := range maxAudited {
-		a.peers[key(i)] = &peerAudit{State: "pass", seen: now.Add(time.Duration(i) * time.Second)}
+		a.peers[key(i)] = &peerAudit{State: "pass", seen: now.Add(time.Duration(i-maxAudited) * time.Second)}
 	}
 	// The oldest two cannot go; the third can.
 	a.peers[key(0)].State, a.peers[key(0)].Until = "fail", now.Add(time.Hour)

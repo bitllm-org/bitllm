@@ -47,14 +47,15 @@ nothing to dial.
 ```go
 var DefaultBootstrap = []string{
 	"/dnsaddr/bootstrap.bitllm.org",
-	"/dns4/boot.bitllm.org/tcp/443/wss/p2p/12D3KooW...",
+	"/ip4/141.148.22.236/tcp/4001/p2p/12D3KooW...", // seed1, and the same for QUIC
+	"/ip4/129.159.175.196/tcp/4001/p2p/12D3KooW...", // seed2, and the same for QUIC
 }
 ```
 
-The second entry is the old tunnel. The TXT records now answer, so it is a
-fallback for a node that cannot resolve the DNS seed list. It goes away in the
-first release after both the domain move and a live second seed. See
-[The old tunnel seed](#the-old-tunnel-seed).
+The addresses are two of the seeds in that list, for a node on a network where
+the name does not resolve. When it does, they merge with the records by peer id.
+If a seed moves, its literal fails to dial and nothing more, so update it in the
+next release.
 
 A `/dnsaddr/` name is resolved through the TXT records at
 `_dnsaddr.bootstrap.bitllm.org`. Every record is one address of one seed:
@@ -223,15 +224,7 @@ can be small VPS instances, or any other always-on public hosts.
 
 ## The old tunnel seed
 
-`boot.bitllm.org` is the first seed: a Mac mini behind a Cloudflare Tunnel.
-`DefaultBootstrap` still lists it as a fallback. Keep it there until the first
-release after both the domain move and a live second seed, which removes the
-literal. Keep the tunnel running until clients install that release, then stop it.
-
-Releases before the DNS list have that address compiled in and do not resolve
-`/dnsaddr/`, so those nodes keep working while the tunnel runs, and need
-`--bootstrap` (or a reinstall) after it stops.
-
-Do not remove the fallback and the tunnel in the same step before the list
-answers: a release cut in that window would leave a fresh install with
-nothing to dial.
+`boot.bitllm.org` was the first seed: a Mac mini behind a Cloudflare Tunnel. It is
+down, and v0.8.14 and earlier still list it, so they log a failed dial to it. That
+is harmless while the DNS list answers. Releases before the DNS list have only
+that address, and need `--bootstrap` or a reinstall.

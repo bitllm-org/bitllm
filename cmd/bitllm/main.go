@@ -37,11 +37,15 @@ import (
 // DefaultBootstrap is used when no --bootstrap is given. The /dnsaddr/ name
 // is the seed list: every TXT record at _dnsaddr.bootstrap.bitllm.org names
 // an independent seed, so hosts can be added or retired without a release.
-// The literal is the old Cloudflare Tunnel seed. It stays as a fallback until
-// _dnsaddr resolves to a live seed, then it is removed. See docs/bootstrap.md.
+// The literals are two of those seeds by address, for a network where the name
+// does not resolve. An address that is out of date fails to dial and nothing
+// more, since the peer id is checked. See docs/bootstrap.md.
 var DefaultBootstrap = []string{
 	"/dnsaddr/bootstrap.bitllm.org",
-	"/dns4/boot.bitllm.org/tcp/443/wss/p2p/12D3KooWQEQQJo9RgXGDnioD3zK5JyP7QenbY7pGdLk6rhP24rib",
+	"/ip4/141.148.22.236/tcp/4001/p2p/12D3KooWGU5ZQ8aBeqFsSFXJDPYjuDNdBnf9Cw92kuUwxkLG4RCM",
+	"/ip4/141.148.22.236/udp/4001/quic-v1/p2p/12D3KooWGU5ZQ8aBeqFsSFXJDPYjuDNdBnf9Cw92kuUwxkLG4RCM",
+	"/ip4/129.159.175.196/tcp/4001/p2p/12D3KooWMkyxB4JrvQx2tubVKNit7UTuc8uJysTR8cXtvg5krX1d",
+	"/ip4/129.159.175.196/udp/4001/quic-v1/p2p/12D3KooWMkyxB4JrvQx2tubVKNit7UTuc8uJysTR8cXtvg5krX1d",
 }
 
 // DefaultRoots are the accounts at the top of the invite tree (zengjiajun.eth).
@@ -309,7 +313,7 @@ func main() {
 	flag.Var(&modelFlags, "model", "local-name or local-name=public-name to share (repeatable; default: every upstream model, refreshed while the node runs)")
 	flag.IntVar(&cfg.Concurrency, "concurrency", 1, "requests served in parallel")
 	flag.BoolVar(&cfg.PeerFallback, "peer-fallback", false, "if your own model server is down, send requests for that model to peers (they can read them)")
-	flag.Var(&boot, "bootstrap", "multiaddr of a known peer, /ip4/.../tcp/4001/p2p/12D3..., or a /dnsaddr/ seed name (repeatable; default: the DNS seed list plus boot.bitllm.org)")
+	flag.Var(&boot, "bootstrap", "multiaddr of a known peer, /ip4/.../tcp/4001/p2p/12D3..., or a /dnsaddr/ seed name (repeatable; default: the DNS seed list, and two seeds by address)")
 	flag.StringVar(&gateway, "gateway", "127.0.0.1:7778", "local OpenAI-compatible gateway address")
 	flag.StringVar(&cfg.GatewayKey, "gateway-key", os.Getenv("BITLLM_GATEWAY_KEY"), "key every gateway request except the dashboard page must carry, as Authorization: Bearer or x-api-key; open the dashboard once with ?key=KEY (default $BITLLM_GATEWAY_KEY, which keeps it out of the process list)")
 	flag.IntVar(&port, "port", 4001, "p2p port, TCP and UDP (QUIC)")

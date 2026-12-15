@@ -33,7 +33,7 @@ func TestNoIPv6Listener(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	n, err := New(ctx, Config{Listen: ListenAddrs(0, false), DataDir: t.TempDir(), Concurrency: 1})
+	n, err := New(ctx, Config{Listen: ListenAddrs(0, false), DataDir: dataDir(t), Concurrency: 1})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -57,8 +57,8 @@ Four jobs, one binary:
 Discovery has two steps. The binary resolves `_dnsaddr.bootstrap.bitllm.org`
 to get seed addresses, then the DHT and gossip carry everything else: which
 peer serves which model, how to reach it, and which public nodes can relay. If
-the name does not resolve, it tries the `boot.bitllm.org` fallback; if that
-fails too, the node starts alone and prints a join code that another machine
+the name does not resolve, it dials two seeds by the addresses compiled into
+it; if that fails too, the node starts alone and prints a join code that another machine
 can pass to `--bootstrap`.
 
 Only these pieces are centrally hosted, and none of them carries inference
@@ -66,17 +66,15 @@ traffic:
 
 | piece | where | what it does | if it is down |
 |---|---|---|---|
-| DNS seed list | Cloudflare DNS, `_dnsaddr.bootstrap.bitllm.org` | names the seeds for first contact | a node with a join code still joins; `boot` covers a missing record, not a dead zone |
+| DNS seed list | Cloudflare DNS, `_dnsaddr.bootstrap.bitllm.org` | names the seeds for first contact | a node with a join code still joins; so does one that can dial the seed addresses in the binary |
 | site and installers | Cloudflare Worker, bitllm.org | the page, `install.sh`, `llms.txt` | installed nodes keep running; install by hand from GitHub |
 | release binaries | GitHub | downloads, checksums, self-update | no new installs or updates |
 
 Everything else is peer to peer: no coordinator, no database, no KV store.
-Cloudflare serves DNS and the static site, not inference; the one exception is
-traffic relayed through the temporary `boot` tunnel. DNS is used only to find
+Cloudflare serves DNS and the static site, not inference. DNS is used only to find
 the first peer; an inference request goes from your gateway to the serving
 peer, directly or through a relay. Public relays are not centrally hosted:
-any operator with a public address can run one. The Mac mini that runs
-`boot.bitllm.org` today is a transition fallback, not part of the design.
+any operator with a public address can run one.
 
 ### What each piece depends on
 
@@ -108,7 +106,7 @@ Contents: [How it works](#how-the-network-fits-together) · [Install](#install-a
 
 No port forwarding, no configuration. The script picks the build for your machine, verifies its
 checksum and installs to `~/.local/bin` (no sudo). The node joins through the DNS seed list in
-[docs/bootstrap.md](docs/bootstrap.md), or through `boot.bitllm.org` while that fallback lasts. If
+[docs/bootstrap.md](docs/bootstrap.md), or through two seeds it knows by address. If
 neither answers, it starts its own network and prints a join code:
 `bitllm --bootstrap /ip4/.../p2p/...`.
 
@@ -662,8 +660,8 @@ installs the service next to the model server.
 
 The default list is a DNS seed list at `_dnsaddr.bootstrap.bitllm.org`. Publish it with
 `deploy/seed-dns.py`, and a new node joins through any of the records. Adding or retiring a seed is
-a DNS change, not a release. When neither that list nor the temporary `boot.bitllm.org` fallback
-answers, a default node starts its own network and prints a join code; nothing fails. The failure
+a DNS change, not a release. When neither that list nor the two seed addresses in the binary
+answer, a default node starts its own network and prints a join code; nothing fails. The failure
 behavior is in [docs/bootstrap.md](docs/bootstrap.md).
 
 No public IP? Put it behind an HTTPS tunnel that passes WebSockets (Cloudflare Tunnel, free):

@@ -178,7 +178,7 @@ func TestClientReservesOnEveryBootstrap(t *testing.T) {
 	client, err := New(ctx, Config{
 		Bootstrap:     append(b1.Addrs(), b2.Addrs()...),
 		Private:       true,
-		DataDir:       t.TempDir(),
+		DataDir:       dataDir(t),
 		Listen:        []string{"/ip4/127.0.0.1/tcp/0"},
 		AnnounceEvery: time.Second,
 	})

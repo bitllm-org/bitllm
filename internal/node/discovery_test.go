@@ -51,7 +51,7 @@ func TestHelloFillsCandidates(t *testing.T) {
 	boot := testNode(t, ctx, Config{})
 	// Not a public node, so no announce loop replaces the announce stored below.
 	server, err := New(ctx, Config{Bootstrap: boot.Addrs()[:1], Listen: []string{"/ip4/127.0.0.1/tcp/0"},
-		DataDir: t.TempDir(), AnnounceEvery: time.Hour})
+		DataDir: dataDir(t), AnnounceEvery: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,7 +386,7 @@ func TestProvideWaitsForAnAddress(t *testing.T) {
 	up := mockUpstream(t, "local-ds")
 	defer up.Close()
 	boot := testNode(t, ctx, Config{})
-	natted, err := New(ctx, Config{Bootstrap: boot.Addrs()[:1], Private: true, DataDir: t.TempDir(), AnnounceEvery: 300 * time.Millisecond,
+	natted, err := New(ctx, Config{Bootstrap: boot.Addrs()[:1], Private: true, DataDir: dataDir(t), AnnounceEvery: 300 * time.Millisecond,
 		Concurrency: 2, Upstream: up.URL + "/v1", Models: map[string]string{"ds": "local-ds"}})
 	if err != nil {
 		t.Fatal(err)

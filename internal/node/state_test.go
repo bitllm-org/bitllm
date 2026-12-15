@@ -464,6 +464,9 @@ func readResponse(t *testing.T, from, to *Node, req string) []map[string]json.Ra
 		}
 		out = append(out, m)
 	}
+	if err := sc.Err(); err != nil {
+		t.Logf("the answer was cut off after %d lines: %v", len(out), err)
+	}
 	return out
 }
 
