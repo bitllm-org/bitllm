@@ -19,6 +19,7 @@ SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "network-p
 spec = importlib.util.spec_from_file_location("network_probe", SCRIPT)
 np = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(np)
+np.PAUSE = 0
 
 
 def ago(seconds):
@@ -44,7 +45,10 @@ class Gateway(http.server.BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.asked[req["model"]] += 1
         self.server.prompts.append(req["messages"][0]["content"])
-        self.reply(*self.server.answers.get(req["model"], (200, {"choices": [{}]})))
+        answer = self.server.answers.get(req["model"], (200, {"choices": [{}]}))
+        if isinstance(answer, list):
+            answer = answer.pop(0) if answer else (200, {"choices": [{}]})
+        self.reply(*answer)
 
 
 class ProbeTest(unittest.TestCase):
@@ -88,6 +92,13 @@ class ProbeTest(unittest.TestCase):
     def test_a_failure_on_a_full_server_is_busy(self):
         self.srv.answers = {"m": (502, {})}
         self.assertEqual(self.run_probe(["m"], free=0)["m"]["state"], "busy")
+
+    def test_an_unreached_server_is_tried_again(self):
+        dial = (502, {"error": {"message": "all peers failed: failed to dial: context deadline exceeded"}})
+        self.srv.answers = {"slow": [dial, dial, (200, {"choices": [{}]})], "gone": dial}
+        got = self.run_probe(["slow", "gone", "good"])
+        self.assertEqual({k: v["state"] for k, v in got.items()}, {"slow": "ok", "gone": "failed", "good": "ok"})
+        self.assertEqual(self.srv.asked["gone"], np.ROUNDS)
 
     def test_recent_results_are_kept_and_others_tried_again(self):
         fresh = {"at": ago(60), "state": "ok", "ms": 7}

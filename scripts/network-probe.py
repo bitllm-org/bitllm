@@ -18,7 +18,6 @@ The result says that something answered under that name. It does not say that
 the model is the one its name promises; that is what audits are for.
 """
 
-import concurrent.futures
 import datetime
 import json
 import random
@@ -31,7 +30,9 @@ import urllib.request
 PROBE_EVERY = 14 * 60  # seconds a good or busy result stands
 KEEP = 60 * 60         # seconds after which an old result is not shown at all
 MAX_PER_RUN = 12       # model names are free to announce, so a run has a limit
-WORKERS = 6
+ROUNDS = 3             # a server we could not reach is tried again after the others
+PAUSE = 5              # seconds between rounds
+BUDGET = 110           # seconds after which no new request starts
 TIMEOUT = 20           # seconds for one request
 MAX_REPLY = 1 << 20
 DIAG = 2500
@@ -85,7 +86,8 @@ def redacted(text):
 
 
 def ask(gateway, model):
-    """One short request. Returns (state, milliseconds)."""
+    """One short request. Returns (state, milliseconds). state "unreached" means
+    that this node could not connect to a server, which can be our own fault."""
     # A new number each time, so that a cached answer does not count.
     body = {
         "model": model,
@@ -108,6 +110,8 @@ def ask(gateway, model):
     except urllib.error.HTTPError as e:
         with e:
             why = e.read(4000).decode("utf-8", "replace")
+        if "failed to dial" in why or "no peer serves" in why:
+            return "unreached", None
         print(f"probe: {json.dumps(model)} {e.code} after {time.monotonic() - start:.1f} s: {redacted(why)[:DIAG]}")
         return ("busy" if e.code == 429 else "failed"), None
     except (OSError, ValueError) as e:
@@ -123,7 +127,7 @@ def probe(gateway, model, free):
         again, ms2 = ask(gateway, model)
         if again == "ok":
             ms = min(ms, ms2)
-    elif state == "failed" and free == 0:
+    elif state in ("failed", "unreached") and free == 0:
         state = "busy"  # a full server makes us wait past our own limit
     out = {"at": datetime.datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "state": state}
     if state == "ok":
@@ -148,10 +152,26 @@ def main(gateway, previous_path, out_path):
     results = carried(view, previous, now)
     todo = due(view, results, now)
     free = {m["id"]: m.get("free", 0) for m in view["models"]}
-    with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
-        for model, res in zip(todo, pool.map(lambda m: probe(gateway, m, free[m]), todo)):
-            results[model] = res
+    start = time.monotonic()
+    # One at a time: a node that just started reaches most servers through the
+    # same two or three relays, and parallel dials there time each other out.
+    for n in range(ROUNDS):
+        if n and todo:
+            time.sleep(PAUSE)
+        again = []
+        for model in todo:
+            if time.monotonic() - start > BUDGET:
+                print(f"probe: {json.dumps(model)} skipped, out of time")
+                continue
+            res = probe(gateway, model, free[model])
             print(f"probe: {json.dumps(model)} {res['state']} {res.get('ms', '')}".rstrip())
+            if res["state"] == "unreached":
+                again.append(model)
+                res["state"] = "failed"
+                if n < ROUNDS - 1:
+                    continue
+            results[model] = res
+        todo = again
     view = network(gateway)  # the probes took a while; publish what is true now
     for m in view["models"]:
         if m["id"] in results:
