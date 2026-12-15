@@ -99,7 +99,6 @@ func TestRecentIsOnlyForAFreshCursor(t *testing.T) {
 func TestOldClientGetsRecentReceipts(t *testing.T) {
 	t.Parallel()
 	seed := testNode(t, t.Context(), Config{})
-	seed.syncGate.every = time.Nanosecond
 	seed.syncGate.maxReceipts = 2
 	seedReceipts(t, seed, 30)
 	total := len(seed.receipts.All())
@@ -115,7 +114,11 @@ func TestOldClientGetsRecentReceipts(t *testing.T) {
 	client := &Node{host: h}
 	ask := func(since int64, id, more string) (receipts int, end syncEnd) {
 		t.Helper()
+		letSyncAgain(seed, client)
 		lines := readResponse(t, client, seed, fmt.Sprintf(`{"since":%d,"cursor_id":%q%s}`+"\n", since, id, more))
+		if len(lines) == 0 {
+			t.Fatal("the seed refused the sync")
+		}
 		for _, l := range lines {
 			if l["receipt"] != nil {
 				receipts++
