@@ -135,6 +135,7 @@ func waitState(t *testing.T, a *audits, p peer.ID, model, want string) *peerAudi
 }
 
 func TestAuditPassesHonestServer(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client, server, auditor := auditNet(t, ctx, modelWords, true)
@@ -150,6 +151,7 @@ func TestAuditPassesHonestServer(t *testing.T) {
 }
 
 func TestAuditFailsSwappedModel(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	other := strings.Fields(strings.Repeat("a cheaper model writes some other words here and there ", 6))
@@ -183,6 +185,7 @@ func TestAuditFailsSwappedModel(t *testing.T) {
 }
 
 func TestAuditDropsLazyAuditor(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	other := strings.Fields(strings.Repeat("a cheaper model writes some other words here and there ", 6))
@@ -202,6 +205,7 @@ func TestAuditDropsLazyAuditor(t *testing.T) {
 
 // A failed peer is left out of candidates, a suspect goes last.
 func TestAuditRanksCandidates(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client, server, auditor := auditNet(t, ctx, modelWords, true)
@@ -223,6 +227,7 @@ func TestAuditRanksCandidates(t *testing.T) {
 }
 
 func TestAuditFollowUps(t *testing.T) {
+	t.Parallel()
 	// The round logic alone, with a scorer that judges by the server.
 	for _, tc := range []struct {
 		name string
@@ -256,6 +261,7 @@ func TestAuditFollowUps(t *testing.T) {
 }
 
 func TestAnswerText(t *testing.T) {
+	t.Parallel()
 	s, err := answerText([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"lo\"}}]}\n\ndata: [DONE]\n\n"), true)
 	if err != nil || s != "hello" {
 		t.Fatalf("stream: %q %v", s, err)
@@ -266,6 +272,7 @@ func TestAnswerText(t *testing.T) {
 }
 
 func TestScoreAnswer(t *testing.T) {
+	t.Parallel()
 	// From a real vLLM reply (the ring), cut down: the answer " blue yellow".
 	doc := `{"prompt_token_ids":[5,8295,13009],"prompt_logprobs":[null,
 	 {"8295":{"logprob":-0.05,"rank":1,"decoded_token":" blue"}},
@@ -291,6 +298,7 @@ func TestScoreAnswer(t *testing.T) {
 }
 
 func TestHashModel(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	os.MkdirAll(filepath.Join(dir, "sub"), 0o755)
 	os.WriteFile(filepath.Join(dir, "model-1.safetensors"), []byte("aaa"), 0o644)
@@ -311,6 +319,7 @@ func TestHashModel(t *testing.T) {
 }
 
 func TestWeightsClaim(t *testing.T) {
+	t.Parallel()
 	h := strings.Repeat("ab", 32)
 	ok := protocol.Announce{Models: []string{"m"}, Free: 1, Max: 1, Audit: []string{"m"}, Weights: map[string]string{"m": h}}
 	if !protocol.ValidAnnounce(&ok) {
@@ -355,6 +364,7 @@ func TestWeightsClaim(t *testing.T) {
 // Without --audit-serve a node whose server could score does not offer to:
 // a node that does not opt in behaves as before.
 func TestAuditServeOff(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var scored atomic.Int32

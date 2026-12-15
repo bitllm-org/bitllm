@@ -12,6 +12,7 @@ import (
 // A node past its daily quota is refused by default; with --spare-over-quota
 // it is served on spare slots and yields to a normal peer that waits.
 func TestSpareOverQuota(t *testing.T) {
+	t.Parallel()
 	heavy := peer.ID("12D3KooWHeavyUser")
 	other := peer.ID("12D3KooWOtherUser")
 	now := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
@@ -78,6 +79,7 @@ func TestSpareOverQuota(t *testing.T) {
 // throttled lane's farm cap or a per-peer cap: it gets every spare slot,
 // leaving only the reserve for normal users.
 func TestSpareOverQuotaBeyondLaneCap(t *testing.T) {
+	t.Parallel()
 	heavy := peer.ID("12D3KooWHeavyUser")
 	other := peer.ID("12D3KooWOtherUser")
 	now := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)

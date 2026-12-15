@@ -49,6 +49,7 @@ func shareCall(t *testing.T, n *Node, body string) (int, shareAnswer) {
 // peers, while its own gateway still answers it, and "off" answers with what
 // the session did. On again, it is listed and a new session counts from zero.
 func TestShareSwitch(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds") // 40 prompt + 10 completion tokens = 20 credits a reply
@@ -116,6 +117,7 @@ func TestShareSwitch(t *testing.T) {
 // TestShareStateKept: share.json keeps the switch and the open session across
 // a restart, and a job that ends after "off" counts in the session it closed.
 func TestShareStateKept(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "share.json")
 	start := time.Unix(1_800_000_000, 0)
 	s := openShare(path, start)
@@ -155,6 +157,7 @@ func TestShareStateKept(t *testing.T) {
 // TestShareHeldSession: a job running when sharing is turned off still counts
 // in the ended session even if sharing is turned on again before it finishes.
 func TestShareHeldSession(t *testing.T) {
+	t.Parallel()
 	start := time.Unix(1_800_000_000, 0)
 	s := openShare(filepath.Join(t.TempDir(), "share.json"), start)
 	t.Cleanup(func() { s.save.Close() })
@@ -171,6 +174,7 @@ func TestShareHeldSession(t *testing.T) {
 // TestShareSessionBounded: a session lists at most maxSharePeers nodes, and
 // still counts the jobs of the others.
 func TestShareSessionBounded(t *testing.T) {
+	t.Parallel()
 	s := openShare(filepath.Join(t.TempDir(), "share.json"), time.Now())
 	t.Cleanup(func() { s.save.Close() })
 	held := s.current()
@@ -187,6 +191,7 @@ func TestShareSessionBounded(t *testing.T) {
 // TestShareOwners: the nodes linked to one account count as one owner, and a
 // node with no account as its own.
 func TestShareOwners(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := testNode(t, ctx, Config{})
@@ -207,6 +212,7 @@ func TestShareOwners(t *testing.T) {
 // TestShareGateway: the switch takes only a clear request, only on a node that
 // shares a model, and only from this machine.
 func TestShareGateway(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")

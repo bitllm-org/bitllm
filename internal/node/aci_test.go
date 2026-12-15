@@ -257,6 +257,7 @@ func TestSealedEndToEnd(t *testing.T) {
 // TestNewNodeQuota: a node first seen today gets --new-daily, and with
 // --open-daily-hard a spent pool refuses rather than serving when idle.
 func TestNewNodeQuota(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root := newEthKey(t)
 	n := testNode(t, ctx, Config{Roots: []string{root.addr}, Open: true, OpenSlots: 2, OpenDaily: 100,

@@ -10,6 +10,7 @@ import (
 )
 
 func TestThrottleFileMatching(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	n := &Node{cfg: Config{DataDir: dir}}
 	gray := peer.ID("12D3KooWGrayNode")
@@ -55,6 +56,7 @@ func TestThrottleFileMatching(t *testing.T) {
 }
 
 func TestThrottleSchedulingAndQuota(t *testing.T) {
+	t.Parallel()
 	gray := peer.ID("12D3KooWGrayNode")
 	norm1 := peer.ID("12D3KooWNormal1")
 	norm2 := peer.ID("12D3KooWNormal2")

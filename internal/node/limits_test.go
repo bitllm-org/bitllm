@@ -18,6 +18,7 @@ func randomPeer(t *testing.T) peer.ID {
 }
 
 func TestOriginRate(t *testing.T) {
+	t.Parallel()
 	o := originRate{every: time.Second}
 	p := randomPeer(t)
 	now := time.Now()

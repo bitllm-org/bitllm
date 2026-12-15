@@ -12,6 +12,7 @@ import (
 // TestAllowAdmit: with --allow, listed peers get any free slot like members,
 // and every other peer is refused for good, with its own id in the message.
 func TestAllowAdmit(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	root := newEthKey(t)
@@ -44,6 +45,7 @@ func TestAllowAdmit(t *testing.T) {
 // goes straight to another server for the model, and when the only server
 // refuses it, it gets the refusal at once instead of a minute of queueing.
 func TestAllowNetwork(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")

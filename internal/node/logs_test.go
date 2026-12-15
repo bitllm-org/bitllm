@@ -9,6 +9,7 @@ import (
 // The log ring is what GET /logs and `bitllm top` read; it must keep the
 // newest lines and never grow past its size.
 func TestLogRingKeepsTheTail(t *testing.T) {
+	t.Parallel()
 	r := &logRing{max: 3}
 	r.Write([]byte("one\ntwo\n"))
 	r.Write([]byte("three\nfour\n"))
@@ -27,6 +28,7 @@ func TestLogRingKeepsTheTail(t *testing.T) {
 
 // GET /logs prints what was logged, without the escape sequences a line may hold.
 func TestLogsStripsControlCharacters(t *testing.T) {
+	t.Parallel()
 	const line = "peer said \x1b[2J\x1b[1;1H\x1b]0;title\x07\rdone"
 	recentLogs.Write([]byte(line + "\n"))
 	w := httptest.NewRecorder()

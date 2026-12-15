@@ -22,11 +22,11 @@ import (
 )
 
 // receiptWait bounds both sides of a receipt exchange, which is one short line
-// each way, and receiptReply bounds the answer a client reads.
-const (
-	receiptWait  = 10 * time.Second
-	receiptReply = 4 << 10
-)
+// each way. A variable for tests.
+var receiptWait = 10 * time.Second
+
+// receiptReply bounds the answer a client reads.
+const receiptReply = 4 << 10
 
 // handleReceipt: a client hands us its signed receipt for a job we served.
 func (n *Node) handleReceipt(s network.Stream) {

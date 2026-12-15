@@ -10,6 +10,7 @@ import (
 // With --gateway-key every route but the dashboard page wants the key, in
 // either of the headers clients send one in.
 func TestGatewayKey(t *testing.T) {
+	t.Parallel()
 	const key = "sekret-key"
 	h := testNode(t, t.Context(), Config{GatewayKey: key}).Gateway()
 	send := func(method, target string, headers ...string) *httptest.ResponseRecorder {
@@ -64,6 +65,7 @@ func TestGatewayKey(t *testing.T) {
 
 // The key adds to the Host and Origin checks and replaces neither.
 func TestGatewayKeyKeepsHostAndOriginChecks(t *testing.T) {
+	t.Parallel()
 	const key = "sekret-key"
 	h := testNode(t, t.Context(), Config{GatewayKey: key}).Gateway()
 	for _, path := range []string{"/", "/status"} {
@@ -88,6 +90,7 @@ func TestGatewayKeyKeepsHostAndOriginChecks(t *testing.T) {
 
 // Without a key nothing changes, and an IP literal Host still passes.
 func TestGatewayWithoutKeyStaysOpen(t *testing.T) {
+	t.Parallel()
 	h := testNode(t, t.Context(), Config{}).Gateway()
 	for _, host := range []string{"127.0.0.1:7778", "192.168.1.5:7778", "[::1]:7778", "localhost:7778"} {
 		r := httptest.NewRequest("GET", "/status", nil)

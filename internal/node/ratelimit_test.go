@@ -12,6 +12,7 @@ import (
 )
 
 func TestCoolFor(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	for _, c := range []struct {
 		h    string
@@ -35,6 +36,7 @@ func TestCoolFor(t *testing.T) {
 }
 
 func TestCoolUpstreamScope(t *testing.T) {
+	t.Parallel()
 	n := &Node{}
 	now := time.Now()
 	h := http.Header{"Retry-After": {"5"}}
@@ -57,6 +59,7 @@ func TestCoolUpstreamScope(t *testing.T) {
 // A client whose request meets the API's rate limit waits it out in its own
 // gateway; the server does not call the API again until the limit resets.
 func TestUpstreamRateLimitHold(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var calls atomic.Int64

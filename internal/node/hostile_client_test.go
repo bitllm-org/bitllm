@@ -201,6 +201,7 @@ func errorMessage(t *testing.T, body string) string {
 }
 
 func TestCleanPeerText(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name, in string
 		max      int
@@ -241,6 +242,7 @@ func TestCleanPeerText(t *testing.T) {
 }
 
 func TestPeerStatus(t *testing.T) {
+	t.Parallel()
 	for _, s := range []int{400, 403, 404, 413, 422, 429, 500, 502, 503, 504} {
 		if got := peerStatus(s); got != s {
 			t.Errorf("peerStatus(%d) = %d", s, got)
@@ -256,6 +258,7 @@ func TestPeerStatus(t *testing.T) {
 // A status no HTTP response can carry reaches the local client as a 502, not
 // as a dropped connection.
 func TestPeerStatusOutOfRange(t *testing.T) {
+	t.Parallel()
 	for _, status := range []int{0, 1000, 201} {
 		t.Run(fmt.Sprint(status), func(t *testing.T) {
 			client := clientNode(t)
@@ -271,6 +274,7 @@ func TestPeerStatusOutOfRange(t *testing.T) {
 
 // A refusal keeps its status when it is one the client can act on.
 func TestPeerStatusPassedOn(t *testing.T) {
+	t.Parallel()
 	client := clientNode(t)
 	gw := gatewayOf(t, client)
 	addScriptedPeer(t, client, "m", 1, refuseWith(404, "no such model"))
@@ -513,6 +517,7 @@ func TestClientHangUpIsNotPeerFailure(t *testing.T) {
 // Audit canaries call infer with a recorder, so a cut answer must come back as
 // an error rather than a panic.
 func TestInferCutStreamReturnsError(t *testing.T) {
+	t.Parallel()
 	client := clientNode(t)
 	sp := addScriptedPeer(t, client, "m", 1, func(s network.Stream, _ inferReq) {
 		sayHdr(s, inferHdr{Status: 200})
@@ -680,6 +685,7 @@ func TestHeaderGraceForOldServers(t *testing.T) {
 
 // A node that registers only the old protocol still answers, through the gateway.
 func TestOldProtocolPeer(t *testing.T) {
+	t.Parallel()
 	client := clientNode(t)
 	gw := gatewayOf(t, client)
 	var wait atomic.Int64
@@ -713,6 +719,7 @@ func (h *countingHost) NewStream(ctx context.Context, _ peer.ID, pids ...p2pprot
 
 // Only a refusal of the protocol is a reason to try the old one.
 func TestOldProtocolOnlyOnNegotiationFailure(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		err  error
@@ -788,6 +795,7 @@ func TestDialBounded(t *testing.T) {
 // Three peers refuse the first request and use up its three tries. They cool
 // down, and the next request reaches the honest peer behind them.
 func TestRefusersCoolDown(t *testing.T) {
+	t.Parallel()
 	client := clientNode(t)
 	gw := gatewayOf(t, client)
 	var refusers []*scriptedPeer
@@ -822,6 +830,7 @@ func TestRefusersCoolDown(t *testing.T) {
 
 // A sole server in cooldown is still asked, and its answer ends the cooldown.
 func TestSoleServerRetried(t *testing.T) {
+	t.Parallel()
 	client := clientNode(t)
 	gw := gatewayOf(t, client)
 	var healthy atomic.Bool
@@ -864,6 +873,7 @@ func TestBusyDoesNotCool(t *testing.T) {
 }
 
 func TestPeerMemoryCooldown(t *testing.T) {
+	t.Parallel()
 	var pm peerMemory
 	p := randomPeer(t)
 	now := time.Now()
@@ -894,6 +904,7 @@ func TestPeerMemoryCooldown(t *testing.T) {
 }
 
 func TestPeerMemoryCapped(t *testing.T) {
+	t.Parallel()
 	var pm peerMemory
 	first := randomPeer(t)
 	now := time.Now()
@@ -912,6 +923,7 @@ func TestPeerMemoryCapped(t *testing.T) {
 // Ranking: cooldown behind everything, then audit suspects and free slots as
 // before, then peers that answered recently, and random order among equals.
 func TestCandidateRanking(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{Audit: true})
 	add := func(free int) peer.ID {
@@ -1015,6 +1027,7 @@ func downOwnServer(t *testing.T, cfg Config) *Node {
 
 // While our own server is down, a request for its model reaches no peer.
 func TestOwnModelStaysLocal(t *testing.T) {
+	t.Parallel()
 	n := downOwnServer(t, Config{})
 	gw := gatewayOf(t, n)
 	sp := addScriptedPeer(t, n, "m", 1, honestAnswer)
@@ -1034,6 +1047,7 @@ func TestOwnModelStaysLocal(t *testing.T) {
 
 // With --peer-fallback, a peer answers while our own server is down.
 func TestPeerFallback(t *testing.T) {
+	t.Parallel()
 	n := downOwnServer(t, Config{PeerFallback: true})
 	gw := gatewayOf(t, n)
 	sp := addScriptedPeer(t, n, "m", 1, honestAnswer)
@@ -1061,6 +1075,7 @@ func postDirect(n *Node, path, body string) *httptest.ResponseRecorder {
 
 // A body over the limit gets a 413 that names the limit, in the client's shape.
 func TestBodyOverLimit(t *testing.T) {
+	t.Parallel()
 	n := clientNode(t)
 	over := paddedBody(maxGatewayBody+1, "x")
 	w := postDirect(n, chatPath, over)
@@ -1087,6 +1102,7 @@ func TestBodyOverLimit(t *testing.T) {
 
 // What the request line adds to a body stays inside the room kept for it.
 func TestRequestLineOverhead(t *testing.T) {
+	t.Parallel()
 	body := []byte(`{"model":"m"}`)
 	line := requestLine(inferReq{Job: rand.Text(), Path: "/chat/completions", Body: body, Wait: math.MaxInt64})
 	if extra := len(line) - len(body); extra > inferWrapper {
@@ -1104,6 +1120,7 @@ func TestRequestLineOverhead(t *testing.T) {
 // The largest body the gateway takes also passes a real peer's own limit, even
 // one full of characters JSON encoders like to escape.
 func TestBodyAtLimitReachesPeer(t *testing.T) {
+	t.Parallel()
 	up := mockUpstream(t, "local-m")
 	defer up.Close()
 	server := testNode(t, t.Context(), Config{Upstream: up.URL + "/v1", Models: map[string]string{"m": "local-m"}})
@@ -1176,6 +1193,7 @@ func TestErrorShapes(t *testing.T) {
 // A node that has not reached its own server yet cannot tell which names are its
 // own, so a request stays here until it can.
 func TestRequestStaysLocalBeforeNamesAreKnown(t *testing.T) {
+	t.Parallel()
 	dead := httptest.NewServer(http.NotFoundHandler())
 	dead.Close()
 	for _, fallback := range []bool{false, true} {

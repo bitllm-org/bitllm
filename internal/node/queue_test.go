@@ -42,6 +42,7 @@ func queueDirect(t *testing.T, n *Node, p peer.ID, class int, at time.Time) *wai
 // TestQueueFIFO: with one slot, requests are served in the order they asked,
 // and each tells the client where it stands.
 func TestQueueFIFO(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{Concurrency: 1})
 	a, b, c := randomPeer(t), randomPeer(t), randomPeer(t)
@@ -98,6 +99,7 @@ func TestQueueFIFO(t *testing.T) {
 // TestQueueClasses: a contributor outranks a member, a member outranks an open
 // server's uninvited caller, and an idle-only caller waits for the last slot.
 func TestQueueClasses(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{Concurrency: 1, Open: true})
 	a, b, c, d := randomPeer(t), randomPeer(t), randomPeer(t), randomPeer(t)
@@ -150,6 +152,7 @@ func TestQueueClasses(t *testing.T) {
 // TestQueueAging: a request that has waited moves up a class, so a steady
 // trickle of members cannot keep the open pool waiting forever.
 func TestQueueAging(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{Concurrency: 1, Open: true})
 	member, open := randomPeer(t), randomPeer(t)
@@ -182,6 +185,7 @@ func TestQueueAging(t *testing.T) {
 // has waited far past it ranks as a contributor, and from there arrival
 // decides, so an even older contributor stays ahead and a fresh member waits.
 func TestQueueAgingStops(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{Concurrency: 1, Open: true})
 	now := time.Now()
@@ -220,6 +224,7 @@ func TestQueueAgingStops(t *testing.T) {
 
 // TestQueueFairness: one peer may not hold every slot while another waits.
 func TestQueueFairness(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{Concurrency: 4})
 	a := randomPeer(t)
@@ -266,6 +271,7 @@ func TestQueueFairness(t *testing.T) {
 
 // TestQueueFull: the queue is bounded, and a full one refuses at once.
 func TestQueueFull(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{Concurrency: 1})
 	now := time.Now()
@@ -289,6 +295,7 @@ func TestQueueFull(t *testing.T) {
 
 // TestQueuePerPeerCap: one peer cannot fill the queue and shut others out.
 func TestQueuePerPeerCap(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{Concurrency: 1})
 	now := time.Now()
@@ -311,6 +318,7 @@ func TestQueuePerPeerCap(t *testing.T) {
 // TestQueueCancel: a caller that gives up loses its place, and one that was
 // already granted keeps the slot it was given.
 func TestQueueCancel(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{Concurrency: 1})
 	now := time.Now()
@@ -345,6 +353,7 @@ func TestQueueCancel(t *testing.T) {
 // TestQuotaReservation: an admitted job reserves its worst case, so two
 // parallel jobs cannot both pass the same remaining quota.
 func TestQuotaReservation(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{Concurrency: 4, FreeDaily: 100})
 	p := randomPeer(t)
@@ -397,6 +406,7 @@ func TestQuotaReservation(t *testing.T) {
 
 // TestQueueView: GET /queue says what runs and what waits.
 func TestQueueView(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{Concurrency: 1})
 	now := time.Now()
@@ -427,6 +437,7 @@ func TestQueueView(t *testing.T) {
 // waits on its stream (202 lines) and runs when the first job ends, and the
 // answer reaches the client.
 func TestQueueOverTheWire(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	release := make(chan struct{})

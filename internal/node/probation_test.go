@@ -12,6 +12,7 @@ var testRoots = []string{"0xf3f527b70af6012f328d3ede7fcd3f5f3ca6cba2"}
 
 // Fresh uninvited ids share the throttled slots, however many there are.
 func TestProbationCapsRotatingIDs(t *testing.T) {
+	t.Parallel()
 	n := testNode(t, t.Context(), Config{
 		Concurrency: 12, Open: true, OpenSlots: 10, Roots: testRoots,
 		Probation: 2 * time.Hour, // throttleSlots = 2, 4 while normal load is light
@@ -45,6 +46,7 @@ func TestProbationCapsRotatingIDs(t *testing.T) {
 // Waiting alone never graduates an id: it must also use credits on
 // probation, and only so many ids graduate per day.
 func TestProbationGraduation(t *testing.T) {
+	t.Parallel()
 	n := testNode(t, t.Context(), Config{
 		Concurrency: 12, Open: true, Roots: testRoots,
 		Probation: 2 * time.Hour, ProbationCredits: 2_000_000, GraduationsDaily: 2,
@@ -82,6 +84,7 @@ func TestProbationGraduation(t *testing.T) {
 // Releasing a throttled job frees the shared cap for the next one, and the
 // cap shrinks back once normal users take the server.
 func TestProbationSlotReleased(t *testing.T) {
+	t.Parallel()
 	n := testNode(t, t.Context(), Config{Concurrency: 4, Open: true, OpenSlots: 4, Probation: time.Hour, Roots: testRoots})
 	now := time.Now()
 	var adms []admission

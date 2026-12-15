@@ -50,6 +50,7 @@ func gwPost(n *Node, path, body string) *httptest.ResponseRecorder {
 // TestOffered: a model a peer announces as sealed is listed and chosen under
 // tee/<name>, apart from the plain servers of the same name.
 func TestOffered(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := testNode(t, ctx, Config{})

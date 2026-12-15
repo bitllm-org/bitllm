@@ -17,6 +17,7 @@ import (
 // being refused, so the announced free count is honest, a peer waits for it,
 // and the slot goes to that peer when the local request ends.
 func TestLocalHoldsSlot(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {

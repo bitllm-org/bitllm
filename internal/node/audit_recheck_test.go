@@ -34,6 +34,7 @@ func roundDone(t *testing.T, a *audits, k auditKey) {
 // A suspect that no real request reaches is checked again by the timer, and a
 // good answer clears it, so it goes back to taking traffic.
 func TestAuditTimerClearsASuspect(t *testing.T) {
+	t.Parallel()
 	var bad atomic.Bool
 	var calls atomic.Int32
 	a := recheckAudits(&bad, &calls)
@@ -55,6 +56,7 @@ func TestAuditTimerClearsASuspect(t *testing.T) {
 
 // The timer starts at most one round an hour for one suspect.
 func TestAuditTimerRechecksAtMostHourly(t *testing.T) {
+	t.Parallel()
 	var bad atomic.Bool
 	var calls atomic.Int32
 	bad.Store(true)
@@ -82,6 +84,7 @@ func TestAuditTimerRechecksAtMostHourly(t *testing.T) {
 
 // Rounds real requests started count against the same budget.
 func TestAuditTimerRespectsTheBudget(t *testing.T) {
+	t.Parallel()
 	var bad atomic.Bool
 	var calls atomic.Int32
 	a := recheckAudits(&bad, &calls)
@@ -104,6 +107,7 @@ func TestAuditTimerRespectsTheBudget(t *testing.T) {
 
 // A sweep starts only so many rounds at once, and the rest wait their turn.
 func TestAuditTimerStartsAFewAtATime(t *testing.T) {
+	t.Parallel()
 	var bad atomic.Bool
 	var calls atomic.Int32
 	a := recheckAudits(&bad, &calls)
@@ -123,6 +127,7 @@ func TestAuditTimerStartsAFewAtATime(t *testing.T) {
 // No bad result for a day makes a suspect unchecked again, and a bad result
 // starts the day over.
 func TestAuditSuspectDecays(t *testing.T) {
+	t.Parallel()
 	var bad atomic.Bool
 	var calls atomic.Int32
 	a := recheckAudits(&bad, &calls)
@@ -155,6 +160,7 @@ func TestAuditSuspectDecays(t *testing.T) {
 
 // A live failure does not decay: it has its own time limit.
 func TestAuditFailureIsNotASuspect(t *testing.T) {
+	t.Parallel()
 	var bad atomic.Bool
 	var calls atomic.Int32
 	a := recheckAudits(&bad, &calls)
@@ -171,6 +177,7 @@ func TestAuditFailureIsNotASuspect(t *testing.T) {
 // At the cap a new peer pushes out the entry used longest ago, except a live
 // failure or a running round.
 func TestAuditEvictsOldestAtTheCap(t *testing.T) {
+	t.Parallel()
 	var bad atomic.Bool
 	var calls atomic.Int32
 	a := recheckAudits(&bad, &calls)

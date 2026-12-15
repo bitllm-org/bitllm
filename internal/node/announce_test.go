@@ -64,6 +64,7 @@ func modelList(t *testing.T, n *Node) []map[string]any {
 // is neither stored nor passed on. A clean announce sent the same way shows
 // that the path works.
 func TestGossipDropsBadModelName(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	first := testNode(t, ctx, Config{})
@@ -94,6 +95,7 @@ func TestGossipDropsBadModelName(t *testing.T) {
 
 // TestHelloDropsBadModelName: the hello path applies the same check.
 func TestHelloDropsBadModelName(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client := testNode(t, ctx, Config{})
@@ -119,6 +121,7 @@ func TestHelloDropsBadModelName(t *testing.T) {
 // TestListModelsCanonical: /v1/models marks the names in models.json, keeps its
 // other fields, and lists no invalid name even if one reached the table.
 func TestListModelsCanonical(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := testNode(t, ctx, Config{})
@@ -158,6 +161,7 @@ func statusOf(t *testing.T, n *Node) map[string]any {
 
 // TestCapAnnounceOrder: valid names only, canonical first, then sorted, capped.
 func TestCapAnnounceOrder(t *testing.T) {
+	t.Parallel()
 	names := []string{"bad name", "deepseek-v4.1-flash-1017", "$m"}
 	for i := range protocol.MaxAnnounceModels + 2 {
 		names = append(names, fmt.Sprintf("m%02d", i))
@@ -185,6 +189,7 @@ func TestCapAnnounceOrder(t *testing.T) {
 // what fits, it still serves the rest to a local client, and /status says what
 // happened.
 func TestLongModelListStaysVisible(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local")
@@ -256,6 +261,7 @@ func TestLongModelListStaysVisible(t *testing.T) {
 
 // TestPublishFailureIsReported: an announce that cannot go out shows in /status.
 func TestPublishFailureIsReported(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local")
@@ -276,6 +282,7 @@ func TestPublishFailureIsReported(t *testing.T) {
 // reaches a NATed node that never dialed it. The NATed node learns where to dial
 // it, takes a reservation on it, and does not list it as serving anything.
 func TestBarePublicNodeIsARelayCandidate(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	seed := testNode(t, ctx, Config{})
@@ -353,6 +360,7 @@ func TestBarePublicNodeIsARelayCandidate(t *testing.T) {
 // TestHelloKeepsRelayAnnounce: hello accepts a relay-only announce, and still
 // drops the empty answer of a node that serves nothing and is no relay.
 func TestHelloKeepsRelayAnnounce(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	client := testNode(t, ctx, Config{})
@@ -383,6 +391,7 @@ func TestHelloKeepsRelayAnnounce(t *testing.T) {
 // TestRelayAddrs: only dialable public IP addresses count, at most eight, and
 // private ones count only on a local network.
 func TestRelayAddrs(t *testing.T) {
+	t.Parallel()
 	addr := func(ss ...string) []ma.Multiaddr {
 		var out []ma.Multiaddr
 		for _, s := range ss {
@@ -411,6 +420,7 @@ func TestRelayAddrs(t *testing.T) {
 // TestRelayLookupLimits: one lookup at a time, a gap between lookups, and each
 // peer at most once per period.
 func TestRelayLookupLimits(t *testing.T) {
+	t.Parallel()
 	var l relayLookups
 	a, b := randomPeer(t), randomPeer(t)
 	now := time.Now()

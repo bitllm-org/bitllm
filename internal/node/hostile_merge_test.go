@@ -75,6 +75,7 @@ func TestLongPrefillIsNotAStall(t *testing.T) {
 
 // Once it has started, a server that goes quiet still counts as stalled.
 func TestStallAfterFirstByte(t *testing.T) {
+	t.Parallel()
 	var fired, cancelled bool
 	pr, pw := io.Pipe()
 	defer pw.Close()
@@ -120,6 +121,7 @@ func TestEmptyAnswerIsAnError(t *testing.T) {
 // Free ids cannot take every place: the last readers and the last of the byte
 // budget stay open for nodes this server knows.
 func TestStrangersLeaveRoomForKnownNodes(t *testing.T) {
+	t.Parallel()
 	var g requestGate
 	g.budget = 1000
 	for i := range maxReaders - knownReaders {
@@ -156,6 +158,7 @@ func TestStrangersLeaveRoomForKnownNodes(t *testing.T) {
 
 // While shutting down, a node takes no new peer jobs.
 func TestClosingRefusesNewJobs(t *testing.T) {
+	t.Parallel()
 	up, _ := prefillUpstream(t, 0)
 	n := servedBy(t, up, Config{Concurrency: 1})
 	n.closing.Store(true)

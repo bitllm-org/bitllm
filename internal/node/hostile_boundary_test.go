@@ -117,6 +117,7 @@ func TestPeerFieldAllowList(t *testing.T) {
 // TestLocalKeepsFields: a request from this machine for our own model is not a
 // stranger's: every field and every kind of attachment goes through.
 func TestLocalKeepsFields(t *testing.T) {
+	t.Parallel()
 	up, last := recordingUpstream(t)
 	n := servedBy(t, up, Config{})
 	w := post(n, `{"model":"ds","repetition_penalty":1.1,"messages":[{"role":"user","content":[
@@ -134,6 +135,7 @@ func TestLocalKeepsFields(t *testing.T) {
 
 // TestTemplateKwargs: only scalar values pass, which is all models.json needs.
 func TestTemplateKwargs(t *testing.T) {
+	t.Parallel()
 	up, last := recordingUpstream(t)
 	n := servedBy(t, up, Config{})
 	h := rawPeer(t, n, nil, "")
@@ -155,6 +157,7 @@ func TestTemplateKwargs(t *testing.T) {
 // TestManifestFieldsPass: every field the audit's requests carry for a known
 // model passes the allow-list, or canaries would quietly change meaning.
 func TestManifestFieldsPass(t *testing.T) {
+	t.Parallel()
 	for model, info := range models.Manifest {
 		for k := range info.Extra {
 			if !peerFields["/chat/completions"][k] {
@@ -237,6 +240,7 @@ func TestPeerMedia(t *testing.T) {
 
 // TestOnePrompt: /completions from a peer is one prompt per request.
 func TestOnePrompt(t *testing.T) {
+	t.Parallel()
 	up, _ := recordingUpstream(t)
 	n := servedBy(t, up, Config{})
 	h := rawPeer(t, n, nil, "")

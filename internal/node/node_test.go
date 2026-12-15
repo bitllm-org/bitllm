@@ -106,6 +106,7 @@ const testMnemonic = "test test test test test test test test test test test jun
 const testAddress = "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266"
 
 func TestNetwork(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
@@ -224,6 +225,7 @@ func TestNetwork(t *testing.T) {
 // than NAT: hole punching cannot work either), so every byte must go through
 // the bootstrap node's relay.
 func TestRelayed(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
@@ -267,6 +269,7 @@ func TestRelayed(t *testing.T) {
 // TestBusyQueues: with one slot on the only server, concurrent requests queue
 // instead of failing.
 func TestBusyQueues(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -308,6 +311,7 @@ func TestBusyQueues(t *testing.T) {
 // TestWebSocketBootstrap: the bootstrap node is reachable only over WebSocket,
 // as it would be behind an HTTPS tunnel.
 func TestWebSocketBootstrap(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
@@ -338,6 +342,7 @@ func TestWebSocketBootstrap(t *testing.T) {
 // TestAnthropicMessages: Claude Code speaks Anthropic /v1/messages; it must
 // work through a peer, with usage metered from Anthropic's event shapes.
 func TestAnthropicMessages(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
@@ -381,6 +386,7 @@ func TestAnthropicMessages(t *testing.T) {
 // TestOwnerAccounts: one owner links two serving nodes; every node sums their
 // credits under that owner, including a node that joins later.
 func TestOwnerAccounts(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
@@ -466,6 +472,7 @@ func gwReq(method, target string, body io.Reader) *http.Request {
 // model, so clients get "no peer" instead of a 502 from a dead server, and
 // announces it again once the upstream is back.
 func TestUpstreamDown(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
@@ -514,6 +521,7 @@ func TestUpstreamDown(t *testing.T) {
 // TestSpecialTokens: a DeepSeek special token in the history (here echoed by
 // the model) no longer gets the request refused by a vLLM-like upstream.
 func TestSpecialTokens(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -550,6 +558,7 @@ func TestSpecialTokens(t *testing.T) {
 }
 
 func TestDefuseBody(t *testing.T) {
+	t.Parallel()
 	for _, plain := range []string{
 		`{"model":"ds","seed":12345678901234567890,"messages":[{"content":"a <|im_start|> b"}]}`,
 		`{"messages":[{"content":"｜ alone, \uff5c escaped, but no token"}]}`,

@@ -18,6 +18,7 @@ const yamuxWindow = 256 << 10
 
 // TestLimitsForMemory: the numbers for a given machine, and how they relate.
 func TestLimitsForMemory(t *testing.T) {
+	t.Parallel()
 	one := limitsForMemory(gib)
 	if one.ConnLow != 200 || one.ConnHigh != 300 || one.Reservations != 128 || one.Memory != 512<<20 {
 		t.Fatalf("1 GiB: %+v", one)
@@ -61,6 +62,7 @@ func withTotal(l publicLimits, total uint64) publicLimits {
 // TestLimitConfig: the resource manager gets the same numbers, and the relay
 // service has room for its circuits.
 func TestLimitConfig(t *testing.T) {
+	t.Parallel()
 	l := limitsForMemory(gib)
 	lim := rcmgr.NewFixedLimiter(l.limitConfig())
 	sys := lim.GetSystemLimits()
@@ -80,6 +82,7 @@ func TestLimitConfig(t *testing.T) {
 // TestRelayResources: reservations follow the limits, and a relay behind a
 // tunnel, where every peer has one IP, can give them all to that IP.
 func TestRelayResources(t *testing.T) {
+	t.Parallel()
 	if rc := relayResources(false, 128); rc.MaxReservations != 128 || rc.MaxReservationsPerIP != relay.DefaultResources().MaxReservationsPerIP {
 		t.Fatalf("direct: %+v", rc)
 	}
@@ -95,6 +98,7 @@ func TestRelayResources(t *testing.T) {
 // machine and shows them in /status. Any other node keeps the library defaults
 // and shows none.
 func TestPublicNodeLimitsInForce(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	want := limitsForMemory(memory.TotalMemory())

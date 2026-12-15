@@ -10,6 +10,7 @@ import (
 )
 
 func TestGatewayRefusesRebinding(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{})
 	for host, want := range map[string]int{
@@ -36,6 +37,7 @@ func TestGatewayRefusesRebinding(t *testing.T) {
 }
 
 func TestClamp(t *testing.T) {
+	t.Parallel()
 	n := &Node{cfg: Config{MaxTokens: 1000}}
 	b := map[string]any{"n": 8.0, "best_of": 8.0, "max_tokens": 1e9}
 	n.clamp("/chat/completions", b)
@@ -62,6 +64,7 @@ func TestClamp(t *testing.T) {
 // TestBootstrapAddrsMergedPerPeer: tcp and quic addresses of one bootstrap
 // node are one peer, used once as a relay.
 func TestBootstrapAddrsMergedPerPeer(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	boot, err := New(ctx, Config{Listen: []string{"/ip4/127.0.0.1/tcp/0", "/ip4/127.0.0.1/udp/0/quic-v1"},
@@ -85,6 +88,7 @@ func TestBootstrapAddrsMergedPerPeer(t *testing.T) {
 // NATed node number 9 unreachable. A bootstrap marked RelayBehindProxy must
 // hold more than 8.
 func TestRelayBehindProxyReservations(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	boot := testNode(t, ctx, Config{RelayBehindProxy: true})

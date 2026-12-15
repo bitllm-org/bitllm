@@ -40,6 +40,7 @@ const messagesRequest = `{
 }`
 
 func TestMessagesToChat(t *testing.T) {
+	t.Parallel()
 	raw, err := messagesToChat([]byte(messagesRequest))
 	if err != nil {
 		t.Fatal(err)
@@ -195,6 +196,7 @@ data: [DONE]
 `
 
 func TestMessagesStream(t *testing.T) {
+	t.Parallel()
 	// The stream arrives in arbitrary pieces; the events must not depend on where it is cut.
 	for _, step := range []int{1, 7, 64, len(sglangToolStream)} {
 		rec := httptest.NewRecorder()
@@ -322,6 +324,7 @@ func TestMessagesStream(t *testing.T) {
 }
 
 func TestChatToMessage(t *testing.T) {
+	t.Parallel()
 	out, err := chatToMessage([]byte(`{"id":"req_9","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant",
 		"content":"On it.","reasoning_content":"hmm","tool_calls":[
 		 {"id":"c1","type":"function","function":{"name":"Bash","arguments":"{\"command\": \"ls <dir>\"}"}},

@@ -117,6 +117,7 @@ func TestResolveBootstrapSkipsRecordWithoutPeerID(t *testing.T) {
 }
 
 func TestResolveBootstrapPlainMultiaddr(t *testing.T) {
+	t.Parallel()
 	infos, err := ResolveBootstrap(context.Background(), []string{
 		"/ip4/192.0.2.10/tcp/4001/p2p/" + testSeedA,
 	})
@@ -146,6 +147,7 @@ func TestResolveBootstrapDNSFailureIsNotFatal(t *testing.T) {
 }
 
 func TestHasDNSAddr(t *testing.T) {
+	t.Parallel()
 	if !hasDNSAddr(ma.StringCast("/dnsaddr/seeds.test")) {
 		t.Fatal("/dnsaddr/ not recognized")
 	}
@@ -158,6 +160,7 @@ func TestHasDNSAddr(t *testing.T) {
 // relay reservation on both, not just the first one. That is what makes a
 // seed list resilient: losing one seed leaves the other reservation.
 func TestWithoutPeerDropsSelf(t *testing.T) {
+	t.Parallel()
 	a := peer.AddrInfo{ID: mustPeerID(t, testSeedA), Addrs: []ma.Multiaddr{ma.StringCast("/ip4/192.0.2.10/tcp/4001")}}
 	b := peer.AddrInfo{ID: mustPeerID(t, testSeedB), Addrs: []ma.Multiaddr{ma.StringCast("/ip4/192.0.2.11/tcp/4001")}}
 	out := withoutPeer([]peer.AddrInfo{a, b}, a.ID)
@@ -167,6 +170,7 @@ func TestWithoutPeerDropsSelf(t *testing.T) {
 }
 
 func TestClientReservesOnEveryBootstrap(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
 	b1 := testNode(t, ctx, Config{})

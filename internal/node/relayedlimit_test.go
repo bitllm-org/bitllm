@@ -24,6 +24,7 @@ func opened(t *testing.T, rm network.ResourceManager, addr string) int {
 }
 
 func TestRelayedPeersDoNotShareTheRelaysIPLimit(t *testing.T) {
+	t.Parallel()
 	relay := "/ip4/203.0.113.7/udp/4001/quic-v1"
 	circuit := fmt.Sprintf("%s/p2p/12D3KooWGU5ZQ8aBeqFsSFXJDPYjuDNdBnf9Cw92kuUwxkLG4RCM/p2p-circuit", relay)
 	plain := func() network.ResourceManager {

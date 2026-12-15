@@ -24,6 +24,7 @@ import (
 
 // TestModelKey: one DHT key per model name, derived the same on every node.
 func TestModelKey(t *testing.T) {
+	t.Parallel()
 	a := modelKey("qwen3-8b")
 	if !a.Equals(modelKey("qwen3-8b")) {
 		t.Fatal("model key is not stable")
@@ -44,6 +45,7 @@ func TestModelKey(t *testing.T) {
 // TestHelloFillsCandidates: a node found through the DHT is usable at once,
 // without waiting for its next announce.
 func TestHelloFillsCandidates(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	boot := testNode(t, ctx, Config{})
@@ -69,6 +71,7 @@ func TestHelloFillsCandidates(t *testing.T) {
 // TestProviderRecords: a serving node records itself as a provider of each
 // model, and another node finds it by model name alone.
 func TestProviderRecords(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
@@ -108,6 +111,7 @@ func TestProviderRecords(t *testing.T) {
 // TestRedialReconnects: after losing a bootstrap, a node gets it back on its
 // own instead of waiting for autorelay's backoff (issue #17).
 func TestRedialReconnects(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	boot := testNode(t, ctx, Config{})
@@ -139,6 +143,7 @@ func TestRedialReconnects(t *testing.T) {
 // bootstrap restarts with the same identity, instead of waiting for autorelay's
 // backoff (issue #17).
 func TestBootstrapRestart(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
@@ -242,6 +247,7 @@ func providerOf(ctx context.Context, n, server *Node, model string) (found bool)
 // A host repairs them when the seed comes back, well before its periodic refresh,
 // so a cold client finds the host soon after.
 func TestProvideOnSeedRestart(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
@@ -301,6 +307,7 @@ func TestProvideOnSeedRestart(t *testing.T) {
 // TestProvideFollowsAnnounce: a new model gets its record at once, nothing is
 // provided while the upstream is down, and recovery provides again at once.
 func TestProvideFollowsAnnounce(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var down atomic.Bool
@@ -347,6 +354,7 @@ func TestProvideFollowsAnnounce(t *testing.T) {
 
 // TestProvideOnlyOnChange: with no reason to, a node does not provide again.
 func TestProvideOnlyOnChange(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
@@ -372,6 +380,7 @@ func TestProvideOnlyOnChange(t *testing.T) {
 // TestProvideWaitsForAnAddress: a node with no address yet sends no record, since
 // none would be kept, and a change of its addresses asks for a pass at once.
 func TestProvideWaitsForAnAddress(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")
@@ -418,6 +427,7 @@ func TestProvideWaitsForAnAddress(t *testing.T) {
 // never finish the handshake come first, and the live one behind them still
 // gets answered within the lookup's budget.
 func TestDeadProvidersDoNotBlockTheLookup(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local-ds")

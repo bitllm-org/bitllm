@@ -112,6 +112,7 @@ func captureLog(t *testing.T) *lockedBuffer {
 // out. The youngest of them loses its place and hears why on its own stream,
 // its reservation goes back, and the accounting is right after the queue drains.
 func TestEvictWorseClass(t *testing.T) {
+	t.Parallel()
 	up := mockUpstream(t, "local-ds")
 	defer up.Close()
 	root, memberKey := newEthKey(t), newEthKey(t)
@@ -216,6 +217,7 @@ func TestEvictWorseClass(t *testing.T) {
 // TestEvictRules: only a strictly better class evicts, the worst class goes
 // first, and a peer over its own limit evicts nobody.
 func TestEvictRules(t *testing.T) {
+	t.Parallel()
 	n := testNode(t, t.Context(), Config{Concurrency: 1})
 	now := time.Now()
 	n.inflight.Add(1)
@@ -260,6 +262,7 @@ func TestEvictRules(t *testing.T) {
 
 // TestQueueLimitByAccount: two node ids of one account share one queue limit.
 func TestQueueLimitByAccount(t *testing.T) {
+	t.Parallel()
 	root, owner := newEthKey(t), newEthKey(t)
 	n := testNode(t, t.Context(), Config{Roots: []string{root.addr}, Concurrency: 1})
 	if !n.members.Add(root.invite(owner.addr, 1)) {
@@ -443,6 +446,7 @@ func gateState(n *Node) (readers int, bytes int64) {
 // TestReaderCaps: requests being read are bounded per peer and overall, memory
 // follows what was actually sent, and all of it comes back.
 func TestReaderCaps(t *testing.T) {
+	t.Parallel()
 	up := mockUpstream(t, "local-ds")
 	defer up.Close()
 	n := servedBy(t, up, Config{})
@@ -561,6 +565,7 @@ func TestBodyBudget(t *testing.T) {
 
 // TestJobIDCap: a long job id never becomes a map key.
 func TestJobIDCap(t *testing.T) {
+	t.Parallel()
 	up := mockUpstream(t, "local-ds")
 	defer up.Close()
 	n := servedBy(t, up, Config{})
@@ -662,6 +667,7 @@ func TestHangUpDuringPrefill(t *testing.T) {
 // TestHangUpStopsAtFirstToken: over yamux a reset after CloseWrite shows only on
 // a write, so a streaming job that already said 200 stops at its first token.
 func TestHangUpStopsAtFirstToken(t *testing.T) {
+	t.Parallel()
 	up, gone := endlessUpstream(t)
 	n := servedBy(t, up, Config{})
 	h := rawPeer(t, n, nil, "")
@@ -678,6 +684,7 @@ func TestHangUpStopsAtFirstToken(t *testing.T) {
 // TestQuotaFloor: a stream that ends with no usage reported pays for its prompt
 // by body size, and what the signed receipt counts does not change.
 func TestQuotaFloor(t *testing.T) {
+	t.Parallel()
 	up, gone := endlessUpstream(t)
 	const daily = 1_000_000
 	n := servedBy(t, up, Config{FreeDaily: daily})
@@ -714,6 +721,7 @@ func TestQuotaFloor(t *testing.T) {
 // TestFailedUpstreamChargesNothing: our own server's failure costs the peer no
 // quota beyond what it was served.
 func TestFailedUpstreamChargesNothing(t *testing.T) {
+	t.Parallel()
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
 			fmt.Fprint(w, `{"data":[{"id":"local-ds"}]}`)

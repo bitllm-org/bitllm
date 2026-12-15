@@ -22,6 +22,7 @@ import (
 // list is consulted, with a message clients treat as permanent; every other
 // peer is unaffected.
 func TestDenyAdmit(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	bad, good := randomPeer(t), randomPeer(t)
@@ -50,6 +51,7 @@ func TestDenyAdmit(t *testing.T) {
 // no reader slot or byte budget, and hears the deny message even when --allow
 // would also have refused it.
 func TestDenyBeforeRead(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	key, _, err := crypto.GenerateEd25519Key(nil)
@@ -92,6 +94,7 @@ func TestDenyBeforeRead(t *testing.T) {
 // the receipt pseudonym to the node id that delivered it, which the ledger
 // alone cannot do. Nothing is written unless the operator turned it on.
 func TestPeerBindingLog(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	off := testNode(t, ctx, Config{})
@@ -169,6 +172,7 @@ func TestPeerBindingLogRotates(t *testing.T) {
 // TestAttributionNeedsCountersignedReceipt: a receipt the node rejects leaves
 // no attribution line, because the line is written only after Countersign.
 func TestAttributionNeedsCountersignedReceipt(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := testNode(t, ctx, Config{AttributionLog: true})
@@ -192,6 +196,7 @@ func TestAttributionNeedsCountersignedReceipt(t *testing.T) {
 // TestDenyFile: deny.txt refuses a peer id, and an IP on direct connections
 // only, and a later edit takes effect without a restart.
 func TestDenyFile(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := testNode(t, ctx, Config{})
@@ -229,6 +234,7 @@ func TestDenyFile(t *testing.T) {
 // reaches the refused peer, the comment does not, and a later line for the
 // same id replaces an earlier one, as a ban after a suspension does.
 func TestDenyFileSuspension(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := testNode(t, ctx, Config{})

@@ -12,6 +12,7 @@ import (
 // The first firstseen.json format (id -> unix seconds) still loads: ids seen
 // before keep their standing.
 func TestProbationOldFileFormat(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	n := &Node{cfg: Config{DataDir: dir, Probation: time.Hour}}
 	now := time.Now()

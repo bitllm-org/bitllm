@@ -10,6 +10,7 @@ import (
 // A server listing too many models must stay visible, not vanish: peers reject
 // the whole announce otherwise.
 func TestCapAnnounceStaysValid(t *testing.T) {
+	t.Parallel()
 	var models []string
 	for i := protocol.MaxAnnounceModels + 4; i > 0; i-- {
 		models = append(models, fmt.Sprintf("model-%02d", i))

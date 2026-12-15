@@ -52,6 +52,7 @@ func claimNode(t *testing.T, n *Node, owner ethKey) (peer.ID, crypto.PrivKey) {
 }
 
 func TestAccessRules(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	root, member, contrib := newEthKey(t), newEthKey(t), newEthKey(t)
@@ -129,6 +130,7 @@ func TestAccessRules(t *testing.T) {
 // TestInviteGossipAndSync: an invite made on one node reaches the bootstrap
 // over gossip and a node that joins later through sync.
 func TestInviteGossipAndSync(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	root, guest := newEthKey(t), newEthKey(t)
@@ -161,6 +163,7 @@ func TestInviteGossipAndSync(t *testing.T) {
 // OpenSlots of them, so members always find room), with a per-node quota and
 // a shared daily pool for all uninvited nodes together.
 func TestOpenServer(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	root, member := newEthKey(t), newEthKey(t)

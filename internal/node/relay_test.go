@@ -39,6 +39,7 @@ func relayAddr(t *testing.T, id peer.ID) peer.AddrInfo {
 // TestRelaySource: a NATed node offers the seed and a public peer to
 // autorelay, skips peers that only serve, and skips itself.
 func TestRelaySource(t *testing.T) {
+	t.Parallel()
 	seed := relayAddr(t, newPeerID(t))
 	public := relayAddr(t, newPeerID(t))
 	serving := relayAddr(t, newPeerID(t))
@@ -78,6 +79,7 @@ func TestRelaySource(t *testing.T) {
 // TestRelayInfosCapsAndDedupes: circuit paths use seeds first, then public
 // relays, once each.
 func TestRelayInfosCapsAndDedupes(t *testing.T) {
+	t.Parallel()
 	seed := relayAddr(t, newPeerID(t))
 	public := relayAddr(t, newPeerID(t))
 	n := &Node{
@@ -127,6 +129,7 @@ func limitedConn(client, server *Node) network.Conn {
 // answer and a plain one larger than the library's default data limit arrive
 // whole, the receipt reaches the server, and the limits are the ones configured.
 func TestLimitedRelayCarriesInference(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	big := strings.Repeat("x", 1<<20)
@@ -178,6 +181,7 @@ func TestLimitedRelayCarriesInference(t *testing.T) {
 // without the option, as hello did before v0.5.0, does not, and that costs only
 // the speedup: the model still arrives by gossip.
 func TestHelloOverLimitedRelay(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "local")

@@ -14,6 +14,7 @@ import (
 // A server with --location shows up on a client's /network as a cell, with no
 // peer id and no finer position anywhere in the answer.
 func TestNetworkMap(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	up := mockUpstream(t, "m")

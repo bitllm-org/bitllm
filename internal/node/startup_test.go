@@ -110,6 +110,7 @@ func holdsClaim(n *Node, node string) bool {
 // after New, so a seed that takes the sync stream and says nothing must not
 // keep New from returning.
 func TestStalledSeedDoesNotHoldUpStartup(t *testing.T) {
+	t.Parallel()
 	up := mockUpstream(t, "local-ds")
 	t.Cleanup(up.Close)
 	seed := newQuietSeed(t)
@@ -152,6 +153,7 @@ func syncWithin(t *testing.T, n *Node, p peer.ID, within time.Duration) error {
 // TestStalledSyncTimesOut: silence for SyncStall is an error, and the seed sees
 // the stream reset rather than left open.
 func TestStalledSyncTimesOut(t *testing.T) {
+	t.Parallel()
 	seed := newQuietSeed(t)
 	n := startNode(t, t.Context(), Config{SyncStall: 500 * time.Millisecond})
 	if err := n.host.Connect(t.Context(), peer.AddrInfo{ID: seed.host.ID(), Addrs: seed.host.Addrs()}); err != nil {
@@ -171,6 +173,7 @@ func TestStalledSyncTimesOut(t *testing.T) {
 // TestSyncLimit: a seed that keeps sending, just fast enough to never trip the
 // read deadline, is still cut off.
 func TestSyncLimit(t *testing.T) {
+	t.Parallel()
 	seed := newQuietSeed(t)
 	stopped := make(chan struct{})
 	seed.host.SetStreamHandler(protocol.SyncProto, func(s network.Stream) {
@@ -199,6 +202,7 @@ func TestSyncLimit(t *testing.T) {
 // TestSlowSeedIsNotCutOff: the read deadline is per item, so a seed that takes
 // longer than SyncStall overall but keeps delivering finishes its sync.
 func TestSlowSeedIsNotCutOff(t *testing.T) {
+	t.Parallel()
 	seed := newQuietSeed(t)
 	stall := time.Second
 	seed.host.SetStreamHandler(protocol.SyncProto, func(s network.Stream) {
@@ -222,6 +226,7 @@ func TestSlowSeedIsNotCutOff(t *testing.T) {
 // TestStalledSeedLeavesOtherSeedsAlone: while one seed sits on its sync for the
 // whole default deadline, another seed syncs right away.
 func TestStalledSeedLeavesOtherSeedsAlone(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	quiet := newQuietSeed(t)
 	healthy, claimed := seedWithClaim(t, ctx)
@@ -234,6 +239,7 @@ func TestStalledSeedLeavesOtherSeedsAlone(t *testing.T) {
 // never speaks holds a dial until it times out, which on loopback takes libp2p
 // five seconds. The other seed's connect and sync must not wait for that.
 func TestBlackHoleSeedDelaysNobody(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	hole, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -251,6 +257,7 @@ func TestBlackHoleSeedDelaysNobody(t *testing.T) {
 // TestLateSeedGetsSynced: a seed that is down when the node starts is synced
 // soon after it comes up, not at the next ten minute pass.
 func TestLateSeedGetsSynced(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	// Run the seed once for its identity and a claim on disk, so that the claim
 	// is already there when the seed comes up on the address the node dials.
@@ -292,6 +299,7 @@ func TestLateSeedGetsSynced(t *testing.T) {
 // TestOneSyncPerSeedAtStartup: connecting and the first pass of the sync loop
 // must not each ask a seed for its whole history.
 func TestOneSyncPerSeedAtStartup(t *testing.T) {
+	t.Parallel()
 	seed := newQuietSeed(t)
 	redial := 20 * time.Millisecond
 	startNode(t, t.Context(), Config{Bootstrap: []string{seed.addr()}, RedialEvery: redial})
@@ -306,6 +314,7 @@ func TestOneSyncPerSeedAtStartup(t *testing.T) {
 // TestFailedSyncIsRetried: a seed may refuse a sync while it is still starting,
 // so a failure must not wait for the next ten minute pass.
 func TestFailedSyncIsRetried(t *testing.T) {
+	t.Parallel()
 	seed := newQuietSeed(t)
 	startNode(t, t.Context(), Config{Bootstrap: []string{seed.addr()}, RedialEvery: 20 * time.Millisecond})
 	seed.nextSync(t).Reset()
@@ -316,6 +325,7 @@ func TestFailedSyncIsRetried(t *testing.T) {
 // /models and never answers must not block New, and the node still shares its
 // models once the server answers.
 func TestHungModelServerDoesNotHoldUpStartup(t *testing.T) {
+	t.Parallel()
 	var hung atomic.Bool
 	release := make(chan struct{})
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -340,6 +350,7 @@ func TestHungModelServerDoesNotHoldUpStartup(t *testing.T) {
 // lookup on an empty one fails, and the rendezvous advertise then waits two
 // minutes before it tries again.
 func TestJoiningNodeIsAdvertised(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	up := mockUpstream(t, "local-ds")
 	t.Cleanup(up.Close)

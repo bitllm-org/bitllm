@@ -12,6 +12,7 @@ import (
 )
 
 func TestLoadKeyCreatesThenKeeps(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "identity.key")
 	a, err := LoadKey(path)
@@ -32,6 +33,7 @@ func TestLoadKeyCreatesThenKeeps(t *testing.T) {
 
 // A key that does not parse is an error that says what to do, and stays.
 func TestLoadKeyKeepsADamagedFile(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "identity.key")
 	bad := []byte("not a key")
 	os.WriteFile(path, bad, 0o600)
@@ -51,6 +53,7 @@ func TestLoadKeyKeepsADamagedFile(t *testing.T) {
 
 // A key that cannot be read is never replaced: today's peer id is the node.
 func TestLoadKeyKeepsAnUnreadableFile(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("file modes do not stop this user")
 	}
@@ -74,6 +77,7 @@ func TestLoadKeyKeepsAnUnreadableFile(t *testing.T) {
 
 // The file appears in one step: a rename, not a write into the final name.
 func TestWriteFileAtomicReplacesInOneStep(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "f")
 	os.WriteFile(path, []byte("old"), 0o600)
@@ -94,6 +98,7 @@ func TestWriteFileAtomicReplacesInOneStep(t *testing.T) {
 
 // A bad seed file costs this run its pseudonyms, not its start, and stays.
 func TestNewStartsWithABadSeedFile(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "receipt.seed")
 	bad := []byte("short")

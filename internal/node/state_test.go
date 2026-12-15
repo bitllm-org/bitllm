@@ -76,12 +76,13 @@ func floodClaims(t *testing.T, n *Node, count int) {
 // linking, cannot evict a member's claim, and a claim that came before its invite
 // still counts once the invite is there.
 func TestClaimFloodCannotHurtMembers(t *testing.T) {
-	if testing.Short() {
-		t.Skip("signs more claims than the store holds")
-	}
+	t.Parallel()
 	ctx := t.Context()
 	root, member, early, owner := newEthKey(t), newEthKey(t), newEthKey(t), newEthKey(t)
 	n := testNode(t, ctx, Config{Roots: []string{root.addr}})
+	// A tenth of the real bounds, which the account package's tests pin.
+	const maxClaims = account.MaxClaims / 10
+	n.claims.SetLimits(maxClaims, account.MaxPendingClaims/10, account.MaxOwnerClaims)
 	if !n.members.Add(root.invite(member.addr, 1)) {
 		t.Fatal("invite refused")
 	}
@@ -97,9 +98,9 @@ func TestClaimFloodCannotHurtMembers(t *testing.T) {
 		t.Fatal("invite refused")
 	}
 
-	floodClaims(t, n, account.MaxClaims+500)
+	floodClaims(t, n, maxClaims+50)
 
-	if got := len(n.claims.All()); got > account.MaxClaims {
+	if got := len(n.claims.All()); got > maxClaims {
 		t.Fatalf("%d claims, over the cap", got)
 	}
 	if err := linkAsLocal(t, n, owner); err != nil {
@@ -124,6 +125,7 @@ func TestClaimFloodCannotHurtMembers(t *testing.T) {
 // TestClaimBeforeInviteAfterRestart: a claim that came before its invite is still
 // there and counted after a restart.
 func TestClaimBeforeInviteAfterRestart(t *testing.T) {
+	t.Parallel()
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	root, guest := newEthKey(t), newEthKey(t)
@@ -160,6 +162,7 @@ func TestClaimBeforeInviteAfterRestart(t *testing.T) {
 // TestStoresDoNotDeadlock runs what took the locks in the wrong order: a member
 // set computing through claims while claims ask about the member set.
 func TestStoresDoNotDeadlock(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root, guest := newEthKey(t), newEthKey(t)
 	n := testNode(t, ctx, Config{Roots: []string{root.addr}})
@@ -235,6 +238,7 @@ func exempt(t *testing.T, n *Node, p peer.ID) bool {
 // TestQuotaExemptionNeedsOurOwnProof: only a job this node asked for exempts an
 // account, recently, and none of it touches the invite limit.
 func TestQuotaExemptionNeedsOurOwnProof(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root, member, other := newEthKey(t), newEthKey(t), newEthKey(t)
 	n := testNode(t, ctx, Config{Roots: []string{root.addr}, FreeDaily: 30})
@@ -308,6 +312,7 @@ func TestQuotaExemptionNeedsOurOwnProof(t *testing.T) {
 
 // TestRealJobGivesExemption: the whole path, through a served job and its receipt.
 func TestRealJobGivesExemption(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	up := mockUpstream(t, "local-ds")
 	t.Cleanup(up.Close)
@@ -376,6 +381,7 @@ func connected(t *testing.T, a, b *Node) {
 // TestSyncContinuesFromACursor: the wire format, and that a sync delivers each
 // receipt once, in chunks, resuming where the last one stopped.
 func TestSyncContinuesFromACursor(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root, guest := newEthKey(t), newEthKey(t)
 	seed := testNode(t, ctx, Config{Roots: []string{root.addr}})
@@ -463,6 +469,7 @@ func readResponse(t *testing.T, from, to *Node, req string) []map[string]json.Ra
 
 // TestSyncWireFormat pins what compat.sh and other implementers rely on.
 func TestSyncWireFormat(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root, guest := newEthKey(t), newEthKey(t)
 	seed := testNode(t, ctx, Config{Roots: []string{root.addr}})
@@ -508,6 +515,7 @@ func TestSyncWireFormat(t *testing.T) {
 }
 
 func TestSyncGate(t *testing.T) {
+	t.Parallel()
 	var g syncGate
 	now := time.Now()
 	a, b := randomPeer(t), randomPeer(t)
@@ -550,6 +558,7 @@ func TestSyncGate(t *testing.T) {
 }
 
 func TestSyncGateIsBounded(t *testing.T) {
+	t.Parallel()
 	var g syncGate
 	now := time.Now()
 	for range syncGatePeers {
@@ -573,6 +582,7 @@ func TestSyncGateIsBounded(t *testing.T) {
 // TestOverLimitClosesWithNoData: a second sync inside the minute gets nothing on
 // either id, and an honest client reports it as a failure to retry.
 func TestOverLimitClosesWithNoData(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	seed := testNode(t, ctx, Config{})
 	seedReceipts(t, seed, 2)
@@ -599,6 +609,7 @@ func TestOverLimitClosesWithNoData(t *testing.T) {
 }
 
 func TestSyncRequestIsBounded(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	seed := testNode(t, ctx, Config{})
 	seed.syncGate.every = time.Nanosecond
@@ -634,16 +645,17 @@ func TestSyncRequestIsBounded(t *testing.T) {
 // TestReaderThatStopsIsCutOff: a peer that takes a response and stops reading
 // loses the stream and the slot.
 func TestReaderThatStopsIsCutOff(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	seed := testNode(t, ctx, Config{})
 	seed.syncGate.stall = 300 * time.Millisecond
 	seedReceipts(t, seed, 1)
 	// More than stream windows hold, so a write must block.
 	owner := newEthKey(t)
-	for range 3000 {
+	store.ForEach(3000, func(int) {
 		c, _, _ := signedClaim(t, owner, 1)
 		seed.claims.Add(c)
-	}
+	})
 	client := testNode(t, ctx, Config{})
 	connected(t, client, seed)
 	s, err := client.host.NewStream(ctx, seed.host.ID(), protocol.SyncProto2)
@@ -676,6 +688,7 @@ func scriptedSeed(t *testing.T, proto string, lines func(s network.Stream)) *qui
 // TestNewClientUsesAnOldSeed: a seed that serves only the old id, in the old order,
 // is synced as before: no request line, no closing line, no cursor.
 func TestNewClientUsesAnOldSeed(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root, guest := newEthKey(t), newEthKey(t)
 	donor := testNode(t, ctx, Config{Roots: []string{root.addr}})
@@ -719,6 +732,7 @@ func TestNewClientUsesAnOldSeed(t *testing.T) {
 
 // TestOldClientGetsTheOldOrder: receipts, then claims, then invites, on the old id.
 func TestOldClientGetsTheOldOrder(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root, guest := newEthKey(t), newEthKey(t)
 	seed := testNode(t, ctx, Config{Roots: []string{root.addr}})
@@ -780,6 +794,7 @@ func TestOldClientGetsTheOldOrder(t *testing.T) {
 }
 
 func TestClientHoldsItsItemLimit(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	seed := scriptedSeed(t, protocol.SyncProto2, func(s network.Stream) {
 		s.Write([]byte(strings.Repeat(" ", syncMaxItem+2) + "\n"))
@@ -794,6 +809,7 @@ func TestClientHoldsItsItemLimit(t *testing.T) {
 }
 
 func TestClientStopsOnNoProgress(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	var opened atomicCounter
 	seed := scriptedSeed(t, protocol.SyncProto2, func(s network.Stream) {
@@ -826,6 +842,7 @@ func (c *atomicCounter) get() int {
 
 // TestSyncRefusesFutureReceipts: a seed can deliver old history, not the future.
 func TestSyncRefusesFutureReceipts(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	sk, _, _ := crypto.GenerateEd25519Key(nil)
 	ck, _, _ := crypto.GenerateEd25519Key(nil)
@@ -850,6 +867,7 @@ func TestSyncRefusesFutureReceipts(t *testing.T) {
 // that account's "has served", which needs a receipt and a claim sent after the
 // invite on sync 2.0.0. It all lands from one sync.
 func TestLateInvitesCountReceiptsFromTheSameSync(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root, sharer := newEthKey(t), newEthKey(t)
 	cfg := Config{Roots: []string{root.addr}}
@@ -885,6 +903,7 @@ func TestLateInvitesCountReceiptsFromTheSameSync(t *testing.T) {
 
 // TestRestartKeepsTheMemberSet: compaction drops receipts, not what they mean.
 func TestRestartKeepsTheMemberSet(t *testing.T) {
+	t.Parallel()
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	root, sharer := newEthKey(t), newEthKey(t)
@@ -958,6 +977,7 @@ func fileSize(t *testing.T, path string) int64 {
 // TestFlushStateReachesTheDisk: a clean shutdown keeps what the timer had not yet
 // written.
 func TestFlushStateReachesTheDisk(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	root, guest := newEthKey(t), newEthKey(t)
 	n := testNode(t, ctx, Config{Roots: []string{root.addr}})
@@ -978,6 +998,7 @@ func TestFlushStateReachesTheDisk(t *testing.T) {
 // make startup fail, since a node that exits at startup after a self-update is a
 // crash loop.
 func TestBadStateFilesDoNotStopANode(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	for _, name := range []string{"members.json", "claims.json", "ledger.json", "quota.json", "sync-cursors.json", "receipts.jsonl", "receipts.id"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("{ not json\n\x00\x01"), 0o600); err != nil {
@@ -1011,6 +1032,7 @@ func stalledReceiptPeer(t *testing.T, client *Node, handler func(network.Stream)
 // TestReceiptAnswerIsBounded: a server that says nothing costs a client its
 // deadline, and one that talks forever costs it a bounded read.
 func TestReceiptAnswerIsBounded(t *testing.T) {
+	setVar(t, &receiptWait, 2*time.Second)
 	ctx := t.Context()
 	client := testNode(t, ctx, Config{})
 
@@ -1049,6 +1071,7 @@ func TestReceiptAnswerIsBounded(t *testing.T) {
 // TestSilentReceiptStreamIsClosed: a peer that opens a receipt stream and says
 // nothing does not hold it open past the deadline.
 func TestSilentReceiptStreamIsClosed(t *testing.T) {
+	setVar(t, &receiptWait, 2*time.Second)
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{})
 	client := testNode(t, ctx, Config{})
@@ -1072,6 +1095,7 @@ func TestSilentReceiptStreamIsClosed(t *testing.T) {
 // TestSyncAtScale: fifty thousand invites and all claims over a real stream, first
 // sync and re-sync, within a bound a compute and a write per item would blow.
 func TestSyncAtScale(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("signs 50k invites")
 	}

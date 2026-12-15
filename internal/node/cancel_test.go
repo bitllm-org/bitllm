@@ -132,6 +132,7 @@ func TestClientCancelAfterLastEvent(t *testing.T) {
 // a server that read a little further must still sign the same receipt (the
 // bytes past the end are not part of it, whichever side gets them).
 func TestMeterStopsAtLastEvent(t *testing.T) {
+	t.Parallel()
 	lines := []string{
 		"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n",
 		"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n",
@@ -159,6 +160,7 @@ func TestMeterStopsAtLastEvent(t *testing.T) {
 }
 
 func TestMeterTerminalEvents(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name string
 		line string
@@ -182,6 +184,7 @@ func TestMeterTerminalEvents(t *testing.T) {
 // An Anthropic upstream that serves a cache_control prompt reports input_tokens
 // 0 and puts the prompt in the cache fields (oMLX does). The prompt is still billed.
 func TestMeterAnthropicCachedPrompt(t *testing.T) {
+	t.Parallel()
 	var m meter
 	for _, l := range []string{
 		`data: {"type":"message_start","message":{"usage":{"input_tokens":0,"output_tokens":0}}}`,

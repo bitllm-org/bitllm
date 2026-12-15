@@ -26,6 +26,7 @@ func serveGateway(t *testing.T, n *Node) (*http.Server, string) {
 // A request that is live when the stop begins finishes, a new one is refused,
 // and the closers run after that, with the host already down.
 func TestShutdownDrainsLiveRequest(t *testing.T) {
+	t.Parallel()
 	up, release := heldUpstream(t)
 	n := testNode(t, t.Context(), Config{Upstream: up.URL + "/v1", Models: map[string]string{"ds": "local-ds"}})
 	srv, addr := serveGateway(t, n)
@@ -89,6 +90,7 @@ func TestShutdownDrainsLiveRequest(t *testing.T) {
 
 // When the drain runs out, a request still live is cut and the stop goes on.
 func TestShutdownCutsAfterTheDrain(t *testing.T) {
+	t.Parallel()
 	up, _ := heldUpstream(t)
 	n := testNode(t, t.Context(), Config{Upstream: up.URL + "/v1", Models: map[string]string{"ds": "local-ds"}})
 	srv, addr := serveGateway(t, n)
@@ -114,6 +116,7 @@ func TestShutdownCutsAfterTheDrain(t *testing.T) {
 
 // Close waits for peer jobs, stops announcing at once, and can be called twice.
 func TestCloseStopsAnnouncingAndWaitsForPeerJobs(t *testing.T) {
+	t.Parallel()
 	up := mockUpstream(t, "local-m")
 	defer up.Close()
 	n := testNode(t, t.Context(), Config{Upstream: up.URL + "/v1", Models: map[string]string{"m": "local-m"}})

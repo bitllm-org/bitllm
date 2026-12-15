@@ -43,6 +43,7 @@ func sevenImages(model string) string {
 }
 
 func TestTrimImages(t *testing.T) {
+	t.Parallel()
 	b := decode(t, sevenImages("m"))
 	if d := trimImages(b, 4); d != 3 || countImages(b) != 4 {
 		t.Fatalf("dropped %d, %d left", d, countImages(b))
@@ -82,6 +83,7 @@ func TestTrimImages(t *testing.T) {
 }
 
 func TestImageLimitFrom(t *testing.T) {
+	t.Parallel()
 	for msg, want := range map[string]int{
 		`{"error":{"message":"At most 4 image(s) may be provided in one prompt. (parameter=image)","code":400}}`: 4,
 		`At most 1 image(s) may be provided in one request.`:                                                     1,
@@ -104,6 +106,7 @@ func TestImageLimitFrom(t *testing.T) {
 // four images; later requests are trimmed before they reach the server.
 // The client sends the request as is.
 func TestImageLimit(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var calls, seen atomic.Int64

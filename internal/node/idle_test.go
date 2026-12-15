@@ -54,6 +54,7 @@ func heldUpstream(t *testing.T) (up *httptest.Server, release func()) {
 // answers from its own model or from a peer, until the answer ends or the
 // client goes away.
 func TestIdleCountsGatewayRequests(t *testing.T) {
+	t.Parallel()
 	models := map[string]string{"ds": "local-ds"}
 	paths := map[string]func(t *testing.T, ctx context.Context, upstream string) *Node{
 		"own model": func(t *testing.T, ctx context.Context, upstream string) *Node {

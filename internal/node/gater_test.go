@@ -36,6 +36,7 @@ func writeDataFile(t *testing.T, n *Node, name, body string) {
 // deny.txt takes CIDR ranges as well as single addresses, for direct
 // connections only.
 func TestDenyFileCIDR(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := testNode(t, ctx, Config{})
@@ -60,6 +61,7 @@ func TestDenyFileCIDR(t *testing.T) {
 // connection by the relay's address, never by node id (that is refused per
 // request with a message), and never our own dials.
 func TestDenyGater(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := testNode(t, ctx, Config{})
@@ -95,6 +97,7 @@ func TestDenyGater(t *testing.T) {
 
 // A plaintext request carrying a marker is refused and its node is denied.
 func TestDenyMarker(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := testNode(t, ctx, Config{})
@@ -123,6 +126,7 @@ func TestDenyMarker(t *testing.T) {
 // End to end: with the client's address in deny.txt the host refuses the
 // connection itself; take the line out and the same client connects.
 func TestDenyGaterLive(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := testNode(t, ctx, Config{})

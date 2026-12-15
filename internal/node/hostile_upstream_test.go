@@ -20,6 +20,7 @@ import (
 // TestStallBodyClock: only time spent waiting on our server counts, so a slow
 // reader downstream cannot make our server look stalled.
 func TestStallBodyClock(t *testing.T) {
+	t.Parallel()
 	var fired atomic.Int32
 	pr, pw := io.Pipe()
 	defer pw.Close()
@@ -143,6 +144,7 @@ func TestBodyStall(t *testing.T) {
 // TestLocalHangUpReachesUpstream: the stall watchdog sits on the shared path, and
 // a local client that hangs up still stops our server at once.
 func TestLocalHangUpReachesUpstream(t *testing.T) {
+	t.Parallel()
 	gone := make(chan struct{})
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {

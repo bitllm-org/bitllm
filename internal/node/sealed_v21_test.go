@@ -613,6 +613,7 @@ func TestSealedV21OldServer(t *testing.T) {
 // TestCheckSealedBody: a server refuses a v2.1 request it would have had to
 // change, says why, and passes what the client's own preparation produces.
 func TestCheckSealedBody(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n := testNode(t, ctx, Config{MaxTokens: 100})

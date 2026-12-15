@@ -14,6 +14,7 @@ import (
 // Hugging Face repo id has a slash and keeps its case; a private model is
 // just another id. Nothing is lowercased or rewritten.
 func TestDiscoverModelsKeepsExactIDs(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"data":[{"id":"Qwen/Qwen3.8-Flash-Next"},{"id":"my-lab/new-model"}]}`))
@@ -38,6 +39,7 @@ func TestDiscoverModelsKeepsExactIDs(t *testing.T) {
 // TestDiscoverModelsCapsTheRead: an answer past the cap is an error, not memory
 // spent on it, even when it is valid JSON.
 func TestDiscoverModelsCapsTheRead(t *testing.T) {
+	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"data":[{"id":"m"}],"pad":"%s"}`, strings.Repeat("x", maxModelList))
 	}))
@@ -52,6 +54,7 @@ func TestDiscoverModelsCapsTheRead(t *testing.T) {
 // TestModelsCanBeReplaced: a running node can pick up a new model without a
 // restart, and the old name stops being served.
 func TestModelsCanBeReplaced(t *testing.T) {
+	t.Parallel()
 	n := &Node{models: map[string]string{"old": "up-old"}}
 	n.setModels(map[string]string{"Qwen/Qwen3.8-Flash-Next": "up-qwen"})
 

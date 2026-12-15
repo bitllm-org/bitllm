@@ -12,6 +12,7 @@ import (
 // TestListenAddrs: the default is exactly what nodes listened on before
 // --ipv6 existed, and --ipv6=false drops every IPv6 address.
 func TestListenAddrs(t *testing.T) {
+	t.Parallel()
 	want := []string{
 		"/ip4/0.0.0.0/tcp/4001",
 		"/ip4/0.0.0.0/udp/4001/quic-v1",
@@ -29,6 +30,7 @@ func TestListenAddrs(t *testing.T) {
 // TestNoIPv6Listener: a real host started with --ipv6=false has no IPv6
 // listener, so nothing answers on its public IPv6 address.
 func TestNoIPv6Listener(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n, err := New(ctx, Config{Listen: ListenAddrs(0, false), DataDir: t.TempDir(), Concurrency: 1})

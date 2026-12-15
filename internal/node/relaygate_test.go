@@ -31,6 +31,7 @@ func gateTestHost(t *testing.T) host.Host {
 // gets in, and slots that close are open again. A priority server's reservation
 // counts against the shared slots too, so both holders must leave.
 func TestRelayGate(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	r := gateTestHost(t)
@@ -79,6 +80,7 @@ func TestRelayGate(t *testing.T) {
 }
 
 func TestRelaySourceSeedsOnlyAndDenied(t *testing.T) {
+	t.Parallel()
 	seed1, seed2 := relayAddr(t, newPeerID(t)), relayAddr(t, newPeerID(t))
 	public := relayAddr(t, newPeerID(t))
 	dir := t.TempDir()
@@ -122,6 +124,7 @@ func TestRelaySourceSeedsOnlyAndDenied(t *testing.T) {
 // TestRelaySourceClientReservesNothing: a node with no upstream serves nobody,
 // so it never takes a relay slot, however many relays it knows.
 func TestRelaySourceClientReservesNothing(t *testing.T) {
+	t.Parallel()
 	seed := relayAddr(t, newPeerID(t))
 	n := &Node{cfg: Config{AnnounceEvery: time.Second}, self: newPeerID(t), relays: []peer.AddrInfo{seed}, peers: map[peer.ID]*peerInfo{}}
 	for ai := range n.relaySource(context.Background(), 2) {

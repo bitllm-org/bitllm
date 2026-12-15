@@ -50,6 +50,14 @@ type Claims struct {
 	maxTotal, maxPending, maxOwner int
 }
 
+// SetLimits lowers the bounds so a test does not have to sign thousands of
+// claims. Nothing else calls it.
+func (cs *Claims) SetLimits(total, pending, owner int) {
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	cs.maxTotal, cs.maxPending, cs.maxOwner = total, pending, owner
+}
+
 // OpenClaims loads the claims file, dropping lines that no longer verify. A file
 // that does not parse is logged and treated as empty.
 func OpenClaims(path string) *Claims {
