@@ -152,6 +152,7 @@ def main(gateway, previous_path, out_path):
     results = carried(view, previous, now)
     todo = due(view, results, now)
     free = {m["id"]: m.get("free", 0) for m in view["models"]}
+    last = {}
     start = time.monotonic()
     # One at a time: a node that just started reaches most servers through the
     # same two or three relays, and parallel dials there time each other out.
@@ -162,12 +163,16 @@ def main(gateway, previous_path, out_path):
         for model in todo:
             if time.monotonic() - start > BUDGET:
                 print(f"probe: {json.dumps(model)} skipped, out of time")
+                # One failed dial from a new node means little, two are a result.
+                if n >= 2:
+                    results[model] = last[model]
                 continue
             res = probe(gateway, model, free[model])
             print(f"probe: {json.dumps(model)} {res['state']} {res.get('ms', '')}".rstrip())
             if res["state"] == "unreached":
                 again.append(model)
                 res["state"] = "failed"
+                last[model] = res
                 if n < ROUNDS - 1:
                     continue
             results[model] = res

@@ -13,7 +13,9 @@ import json
 import pathlib
 import tempfile
 import threading
+import types
 import unittest
+from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "network-probe.py"
 spec = importlib.util.spec_from_file_location("network_probe", SCRIPT)
@@ -99,6 +101,19 @@ class ProbeTest(unittest.TestCase):
         got = self.run_probe(["slow", "gone", "good"])
         self.assertEqual({k: v["state"] for k, v in got.items()}, {"slow": "ok", "gone": "failed", "good": "ok"})
         self.assertEqual(self.srv.asked["gone"], np.ROUNDS)
+
+    def test_two_failed_dials_are_a_result_when_time_runs_out(self):
+        dial = (502, {"error": {"message": "all peers failed: failed to dial: context deadline exceeded"}})
+        for tries, want in ((1, None), (2, "failed")):
+            with self.subTest(tries):
+                self.srv.asked.clear()
+                self.srv.answers = {"gone": dial}
+                # The budget runs out once the model was asked that many times.
+                clock = types.SimpleNamespace(
+                    sleep=lambda s: None, monotonic=lambda: np.BUDGET * 2 if self.srv.asked["gone"] >= tries else 0)
+                with mock.patch.object(np, "time", clock):
+                    got = self.run_probe(["gone"])["gone"]
+                self.assertEqual(got and got["state"], want)
 
     def test_recent_results_are_kept_and_others_tried_again(self):
         fresh = {"at": ago(60), "state": "ok", "ms": 7}
