@@ -212,7 +212,7 @@ gate; any id is accepted.
 | network name | weights |
 |---|---|
 | `deepseek-v4.1-flash-1017` | DeepSeek V4.1 Flash, 1017 release, official weights |
-| `deepseek-v4.1-flash-1017-heretic` | same, heretic (uncensored) fine-tune |
+| `deepseek-v4.1-flash-1214-uncensored` | DeepSeek V4.1 Flash, 1214 release, uncensored edit |
 | `Hygaard/Inkling-2-Small-oQe-3.07bpw-MLX` | Inkling 2 Small (Thinking Machines Lab), Hygaard's oQe 3.07-bit MLX quant on Apple silicon; reasoning model, accepts images, 128K context |
 
 Same name must mean same weights. A Hub id is the simplest way to make that true across
@@ -241,7 +241,7 @@ Every node, sharing or not, has a gateway at `http://127.0.0.1:7778/v1`:
 bitllm                                 # use only, share nothing
 curl localhost:7778/v1/models
 curl localhost:7778/v1/chat/completions \
-  -d '{"model":"deepseek-v4.1-flash-1017-heretic","stream":true,"messages":[{"role":"user","content":"hi"}]}'
+  -d '{"model":"deepseek-v4.1-flash-1214-uncensored","stream":true,"messages":[{"role":"user","content":"hi"}]}'
 curl localhost:7778/v1/chat/completions \
   -d '{"model":"tee/phala/deepseek-v4.1-flash-1017-uncensored","stream":true,"messages":[{"role":"user","content":"hi"}]}'
 curl localhost:7778/status             # your peer id, connections, ledger
@@ -257,7 +257,7 @@ connection test. The gateway speaks both OpenAI (`/v1/chat/completions`, `/v1/co
 Anthropic (`/v1/messages`), so Claude Code works as is:
 
 ```bash
-M=deepseek-v4.1-flash-1017-heretic   # any name from /v1/models, a tee/ one included
+M=deepseek-v4.1-flash-1214-uncensored   # any name from /v1/models, a tee/ one included
 ANTHROPIC_BASE_URL=http://127.0.0.1:7778 ANTHROPIC_API_KEY=bitllm ANTHROPIC_MODEL=$M \
 ANTHROPIC_DEFAULT_OPUS_MODEL=$M ANTHROPIC_DEFAULT_SONNET_MODEL=$M ANTHROPIC_DEFAULT_HAIKU_MODEL=$M \
 CLAUDE_CODE_SUBAGENT_MODEL=$M claude

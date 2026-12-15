@@ -40,9 +40,9 @@ gossip, its own announce included:
   "max": 16,
   "unlocated": 1,
   "cell_km": 156,
-  "models": [{"id": "deepseek-v4.1-flash-1017-heretic", "nodes": 2, "free": 9, "max": 16}],
+  "models": [{"id": "deepseek-v4.1-flash-1214-uncensored", "nodes": 2, "free": 9, "max": 16}],
   "cells": [{"cell": "u33", "lat": 52.73, "lon": 13.36, "nodes": 2,
-             "models": {"deepseek-v4.1-flash-1017-heretic": 2}}],
+             "models": {"deepseek-v4.1-flash-1214-uncensored": 2}}],
   "versions": {"v0.2.1": 3}
 }
 ```
