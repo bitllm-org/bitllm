@@ -47,7 +47,7 @@ package per domain. Tests live with the package they test.
 | `deploy/bootstrap-vps.sh` | turns a public VM into a dedicated seed and prints the DNS TXT records |
 | `deploy/gpu-host.sh` | installs a GPU host's node beside its model server, as a systemd unit |
 | `deploy/seed-dns.py` | publishes the `_dnsaddr.bootstrap.bitllm.org` seed list through the Cloudflare API, creating new records before deleting old ones |
-| `deploy/test_*.py` | tests for the three above and `scripts/network-kv.sh`, with no root, no network and no real API. The deploy scripts run as root on live machines, so test their logic this way and never by running them: `python3 -m unittest discover -s deploy -p 'test_*.py'` |
+| `deploy/test_*.py` | tests for the three above, `scripts/network-kv.sh` and `scripts/network-probe.py`, with no root, no network and no real API. The deploy scripts run as root on live machines, so test their logic this way and never by running them: `python3 -m unittest discover -s deploy -p 'test_*.py'` |
 | `docs/host-a-gpu.md` | the handoff checklist for a machine that joins the network as a GPU host |
 | `docs/seed-handoff.md` | the deployment handoff for the first public seed and the Cloudflare domain move |
 | `docs/releasing.md` | how to cut, sign, publish, promote and back out a release, and how signing keys are made |

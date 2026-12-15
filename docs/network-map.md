@@ -48,6 +48,9 @@ gossip, its own announce included:
 ```
 
 - Only nodes that serve something right now are counted (client-only nodes do not announce).
+- `free` and `max` are what each server says about itself. Nothing checks them, and a changed node can
+  say anything up to 256, so do not read them as the capacity of the network. Routing uses only
+  whether a server says it has a free slot. bitllm.org does not show them.
 - `free` and `max` under `models` count a node once per model it serves. A node's slots are shared
   by all its models, so adding up the models overstates capacity.
 - `lat`/`lon` are the middle of the cell, not of any node.
@@ -58,6 +61,25 @@ gossip, its own announce included:
 
 Old nodes ignore the `loc` field; nodes from this version ignore a `loc` they cannot read and
 cut finer cells down to 3 characters, so the format can change later without breaking anyone.
+
+## Does a model answer?
+
+The published snapshot has one thing a node's own `GET /network` does not: a `probe` on each model.
+
+```json
+{"id": "deepseek-v4.1-flash-1017", "nodes": 4, "free": 9, "max": 16,
+ "probe": {"at": "2026-12-15T20:00:00Z", "state": "ok", "ms": 1300}}
+```
+
+`scripts/network-probe.py` sends each model a short request through the client node's gateway, as any
+user would. `state` is `ok`, `busy` (every server was full) or `failed`, and `ms` is the time for a
+16-token answer. A model that answered is asked again after about fifteen minutes, one that failed in
+the next run, and at most twelve are asked in a run.
+
+It is one client's view from one place, and it names no server. It shows that something answered under
+the model's name, not that it is the model the name promises: that is what
+[audits](audit.md) are for. The node uses the same identity in every run, so a server could treat it
+better than other clients.
 
 ## Publishing it
 
