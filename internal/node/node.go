@@ -579,6 +579,7 @@ func New(ctx context.Context, cfg Config) (*Node, error) {
 	n.closers = append(n.closers, n.flushState)
 	go n.joinSeeds(loops)
 	go n.redialLoop(loops)
+	go n.knownRelayLoop(loops)
 	if len(cfg.Bootstrap) > 0 {
 		go n.reseedLoop(loops)
 	}

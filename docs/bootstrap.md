@@ -40,6 +40,12 @@ capacity up when the first is busy. A network with no reachable host still
 works between peers that already know each other, but a fresh install has
 nothing to dial.
 
+A node keeps the public nodes it was connected to in `relays.json` in its data
+directory, at most 16, for 30 days. When no seed answers it tries them in turn,
+so only a first start needs a seed. This helps only while the network has public
+relays besides the seeds. The list belongs to one `--bootstrap` list: start the
+node with another and it begins empty.
+
 ## The default list
 
 `DefaultBootstrap` in `cmd/bitllm/main.go` is a DNS seed list:
