@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/bitllm-org/bitllm/internal/protocol"
+	"github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 // recentClient is a node that only uses the network. testNode makes a public
@@ -88,6 +90,75 @@ func TestRecentIsOnlyForAFreshCursor(t *testing.T) {
 	last := lines[len(lines)-1]
 	if receipts != 5 || last["recent"] != nil {
 		t.Fatalf("%d receipts, closing line %v", receipts, last)
+	}
+}
+
+// TestOldClientGetsRecentReceipts: a node from before v0.8.16 cannot say what it
+// needs. While it does not announce it gets recent receipts and then what is new;
+// once it announces, the cursor it was given gets it the whole history.
+func TestOldClientGetsRecentReceipts(t *testing.T) {
+	t.Parallel()
+	seed := testNode(t, t.Context(), Config{})
+	seed.syncGate.every = time.Nanosecond
+	seed.syncGate.maxReceipts = 2
+	seedReceipts(t, seed, 30)
+	total := len(seed.receipts.All())
+	// A bare host, since testNode makes a relay, which announces.
+	h, err := libp2p.New(libp2p.NoListenAddrs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	if err := h.Connect(t.Context(), peer.AddrInfo{ID: seed.host.ID(), Addrs: seed.host.Addrs()}); err != nil {
+		t.Fatal(err)
+	}
+	client := &Node{host: h}
+	ask := func(since int64, id, more string) (receipts int, end syncEnd) {
+		t.Helper()
+		lines := readResponse(t, client, seed, fmt.Sprintf(`{"since":%d,"cursor_id":%q%s}`+"\n", since, id, more))
+		for _, l := range lines {
+			if l["receipt"] != nil {
+				receipts++
+			}
+		}
+		last, _ := json.Marshal(lines[len(lines)-1])
+		if err := json.Unmarshal(last, &end); err != nil || end.Cursor == nil {
+			t.Fatalf("closing line %s: %v", last, err)
+		}
+		return receipts, end
+	}
+
+	got, end := ask(0, "", "")
+	if got < 2 || got > 3 || end.More || !end.Recent {
+		t.Fatalf("fresh: %d receipts, closing line %v", got, end)
+	}
+	since, id := *end.Cursor, end.StoreID
+	if id != seed.receipts.StoreID()+recentMark {
+		t.Fatalf("store id %q", id)
+	}
+	// Nothing is new. An updated client repeats the cursor and adds recent.
+	for _, more := range []string{"", `,"recent":2`} {
+		got, end = ask(since, id, more)
+		if got != 0 || end.StoreID != id || !end.Recent {
+			t.Fatalf("again with %q: %d receipts, closing line %v", more, got, end)
+		}
+	}
+	// A position in the whole history stays one: a server whose model is down
+	// does not announce either.
+	seed.syncGate.maxReceipts = 100
+	if got, end = ask(0, seed.receipts.StoreID(), ""); got != total || end.Recent {
+		t.Fatalf("continue: %d of %d receipts, closing line %v", got, total, end)
+	}
+	// Asking for all of it works without an announce, marked cursor or not.
+	for _, from := range []string{"", id} {
+		if got, end = ask(since, from, `,"all":true`); got != total || end.StoreID != seed.receipts.StoreID() {
+			t.Fatalf("all from %q: %d of %d receipts, closing line %v", from, got, total, end)
+		}
+	}
+	// It begins to serve.
+	seed.remember(client.host.ID(), protocol.Announce{Models: []string{"m"}, Max: 1})
+	if got, end = ask(since, id, ""); got != total || end.StoreID != seed.receipts.StoreID() || end.Recent {
+		t.Fatalf("serving: %d of %d receipts, closing line %v", got, total, end)
 	}
 }
 

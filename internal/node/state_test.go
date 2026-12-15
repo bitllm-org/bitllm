@@ -482,6 +482,9 @@ func TestSyncWireFormat(t *testing.T) {
 	seedReceipts(t, seed, 3)
 	client := testNode(t, ctx, Config{})
 	connected(t, client, seed)
+	// This is the request of every release before v0.8.16, so only a node that
+	// announces gets the whole history for it.
+	seed.remember(client.host.ID(), protocol.Announce{Relay: true, Max: 1})
 
 	lines := readResponse(t, client, seed, `{"since":0,"cursor_id":""}`+"\n")
 	if len(lines) != 5 {
