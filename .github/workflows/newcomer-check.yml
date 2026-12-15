@@ -1,0 +1,94 @@
+# Can somebody new use the network right now? Every hour this takes the latest
+# release to a machine outside, joins with a new identity and asks the models
+# below for an answer. If that fails twice, five minutes apart, it opens an
+# issue with the label "outage" and assigns it, so that GitHub tells the
+# maintainer. The next good run closes the issue.
+#
+# The landing Worker's cron dispatches it every hour, because GitHub's own
+# schedule can be hours late. The schedule below is the backup.
+name: newcomer-check
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      models:
+        description: models to ask, separated by spaces
+        default: ""
+concurrency:
+  group: newcomer-check
+  cancel-in-progress: false
+permissions:
+  contents: read
+  issues: write
+jobs:
+  join:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      MODELS: ${{ inputs.models || 'deepseek-v4.1-flash-1214-uncensored junmo-k/GLM-5.3-Flash-FP4-Local-Piecrust-Abliterated-MLX' }}
+      # A run with its own models is a test, and must not open or close an issue.
+      TEST: ${{ inputs.models != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: download and verify the latest release
+        run: |
+          base=https://github.com/${{ github.repository }}/releases/latest/download
+          curl -fsSL --retry 5 --retry-all-errors -o bitllm "$base/bitllm-linux-amd64"
+          curl -fsSL --retry 5 --retry-all-errors -o SHA256SUMS "$base/SHA256SUMS"
+          want=$(awk '$2 == "bitllm-linux-amd64" || $2 == "*bitllm-linux-amd64" { print $1 }' SHA256SUMS)
+          got=$(sha256sum bitllm | awk '{ print $1 }')
+          test -n "$want" && test "$want" = "$got"
+          chmod +x bitllm
+      - id: check
+        name: join as a stranger and ask
+        run: |
+          set -u
+          read -ra models <<< "$MODELS"
+          result=down
+          for n in 1 2; do
+            [ "$n" = 1 ] || sleep 300
+            data="$RUNNER_TEMP/data$n"  # a new folder is a new identity
+            mkdir -m 700 "$data"
+            ./bitllm --data "$data" --gateway 127.0.0.1:7778 --mdns=false --upnp=false \
+              --auto-update=false > "$RUNNER_TEMP/bitllm.log" 2>&1 &
+            pid=$!
+            if python3 scripts/newcomer-check.py http://127.0.0.1:7778 "${models[@]}" > "$RUNNER_TEMP/report.txt"; then
+              result=up
+            fi
+            kill "$pid" || true; wait "$pid" || true
+            echo "attempt $n: $result"; cat "$RUNNER_TEMP/report.txt"
+            [ "$result" = down ] || break
+          done
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+      - name: open or close the issue
+        if: env.TEST != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ steps.check.outputs.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -eu
+          open=$(gh issue list --label outage --state open --author "app/github-actions" --json number -q '.[0].number // empty')
+          if [ "$RESULT" = down ] && [ -z "$open" ]; then
+            {
+              echo "A new node on a GitHub machine could not use every model, twice, five minutes apart:"
+              echo
+              grep '^- ' "$RUNNER_TEMP/report.txt"
+              echo
+              echo "Run: $RUN"
+              echo
+              echo "This issue closes by itself when a check passes."
+            } > "$RUNNER_TEMP/body.md"
+            gh issue create --title "Newcomers cannot use the network" --label outage \
+              --assignee zengjiajun0623 --body-file "$RUNNER_TEMP/body.md"
+          elif [ "$RESULT" = up ] && [ -n "$open" ]; then
+            gh issue close "$open" --comment "A check passed again: $RUN"
+          fi
+      # This log is public, and a failed dial names the server and its addresses.
+      - if: steps.check.outputs.result != 'up'
+        run: |
+          tail -40 "$RUNNER_TEMP/bitllm.log" |
+            sed -E 's#/(ip4|ip6|dns[a-z0-9]*)/[^/ ]+#/\1/X#g; s/12D3Koo[A-Za-z0-9]+/PEER/g; s/([0-9]{1,3}\.){3}[0-9]{1,3}/X/g'
+          exit 1
