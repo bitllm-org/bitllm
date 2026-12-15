@@ -384,6 +384,8 @@ func New(ctx context.Context, cfg Config) (*Node, error) {
 	}
 	if n.limits != nil {
 		opts = append(opts, n.limits.options()...)
+	} else {
+		opts = append(opts, defaultResourceOptions()...)
 	}
 	opts = append(opts, libp2p.ConnectionGater(denyGater{n}))
 	if len(cfg.Listen) > 0 {

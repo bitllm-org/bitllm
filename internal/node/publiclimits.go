@@ -139,7 +139,7 @@ func (l publicLimits) options() []libp2p.Option {
 	if rm, err := rcmgr.NewResourceManager(rcmgr.NewFixedLimiter(l.limitConfig())); err != nil {
 		log.Printf("resource limits: %v (using the defaults)", err)
 	} else {
-		opts = append(opts, libp2p.ResourceManager(rm))
+		opts = append(opts, libp2p.ResourceManager(relayedByPeer{rm}))
 	}
 	return opts
 }
