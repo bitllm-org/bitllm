@@ -48,6 +48,10 @@ type listedModel struct {
 	Nodes   int    `json:"nodes"`
 	Privacy string `json:"privacy"`
 	Context int    `json:"context_length,omitempty"`
+	// What the node saw itself: "answered", "untested" or "unreachable", and
+	// when (unix seconds). Nodes before this field send neither.
+	Reachable   string `json:"reachable,omitempty"`
+	ReachableAt int64  `json:"reachable_at,omitempty"`
 }
 
 // modelResult is what one model did with a short request.
@@ -230,6 +234,26 @@ func askModel(ctx context.Context, gateway, key, model string) (state, as string
 	return "ok", as, took
 }
 
+// seenHere says what the node saw of a model itself, "" when nothing.
+func seenHere(m listedModel, now time.Time) string {
+	ago := ""
+	if m.ReachableAt > 0 {
+		// Both states are under an hour old, so minutes are enough.
+		if mins := int64(now.Sub(time.Unix(m.ReachableAt, 0)).Minutes()); mins < 1 {
+			ago = " just now"
+		} else {
+			ago = " " + plural(mins, "minute") + " ago"
+		}
+	}
+	switch m.Reachable {
+	case "answered":
+		return "answered here" + ago
+	case "unreachable":
+		return "could not be reached from here" + ago
+	}
+	return ""
+}
+
 // describeModels is what bitllm models prints.
 func describeModels(results []modelResult, tested bool) string {
 	if len(results) == 0 {
@@ -251,7 +275,11 @@ func describeModels(results []modelResult, tested bool) string {
 	}
 	if !tested {
 		for _, r := range results {
-			line(r, strings.Join(facts(r), ", "))
+			f := facts(r)
+			if seen := seenHere(r.listedModel, time.Now()); seen != "" {
+				f = append(f, seen)
+			}
+			line(r, strings.Join(f, ", "))
 		}
 		b.WriteString("\nbitllm models --test shows which of them answer.\n")
 		return b.String()

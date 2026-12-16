@@ -178,9 +178,16 @@ func TestModelListOrderAndContext(t *testing.T) {
 	n.peerMem.failed(a, "shared", time.Now()) // b may still answer it
 	n.peerMem.answered(c, "z-works", time.Now())
 
+	want := map[string]string{"z-works": "answered", "m-new": "untested", "shared": "untested", "a-dead": "unreachable"}
 	var ids []string
 	for _, m := range modelList(t, n) {
 		ids = append(ids, m["id"].(string))
+		if m["reachable"] != want[m["id"].(string)] {
+			t.Errorf("%s: reachable = %v", m["id"], m["reachable"])
+		}
+		if _, ok := m["reachable_at"]; ok == (m["reachable"] == "untested") {
+			t.Errorf("%s: reachable_at = %v", m["id"], m["reachable_at"])
+		}
 		switch m["id"] {
 		case "shared":
 			if m["context_length"] != float64(131072) {
@@ -195,6 +202,58 @@ func TestModelListOrderAndContext(t *testing.T) {
 	if got := strings.Join(ids, " "); got != "z-works m-new shared a-dead" {
 		t.Fatalf("order: %s", got)
 	}
+}
+
+// TestModelListReachability: a model whose servers failed stays marked and last
+// after the first short cooldown, so a newcomer does not pick it again a
+// minute later, and is fair again once the failure is old or a server answers.
+func TestModelListReachability(t *testing.T) {
+	t.Parallel()
+	n := testNode(t, t.Context(), Config{})
+	a, b := randomPeer(t), randomPeer(t)
+	n.remember(a, protocol.Announce{Models: []string{"a-far"}, Max: 1})
+	n.remember(b, protocol.Announce{Models: []string{"b-new"}, Max: 1})
+	list := func() (order string, states map[string]any) {
+		states = map[string]any{}
+		var ids []string
+		for _, m := range modelList(t, n) {
+			ids = append(ids, m["id"].(string))
+			states[m["id"].(string)] = m["reachable"]
+		}
+		return strings.Join(ids, " "), states
+	}
+
+	n.peerMem.failed(a, "a-far", time.Now().Add(-5*time.Minute)) // its 60 s cooldown is over
+	if order, states := list(); order != "b-new a-far" || states["a-far"] != "unreachable" {
+		t.Fatalf("after a failure: %s %v", order, states)
+	}
+	n.peerMem.answered(a, "a-far", time.Now())
+	if order, states := list(); order != "a-far b-new" || states["a-far"] != "answered" {
+		t.Fatalf("after an answer: %s %v", order, states)
+	}
+}
+
+func TestPeerMemorySeen(t *testing.T) {
+	var pm peerMemory
+	p := randomPeer(t)
+	now := time.Now()
+	check := func(at time.Time, want string) {
+		t.Helper()
+		if got, _ := pm.seen(p, "m", at); got != want {
+			t.Fatalf("at +%v: %s, want %s", at.Sub(now), got, want)
+		}
+	}
+	check(now, reachUntested)
+	pm.failed(p, "m", now)
+	check(now.Add(peerCooldown+time.Second), reachUnreachable)
+	check(now.Add(failedRecently), reachUntested) // a fixed host comes back
+	pm.answered(p, "m", now.Add(time.Minute))
+	check(now.Add(2*time.Minute), reachAnswered)
+	pm.failed(p, "m", now.Add(3*time.Minute)) // the newest event wins
+	if got, at := pm.seen(p, "m", now.Add(4*time.Minute)); got != reachUnreachable || !at.Equal(now.Add(3*time.Minute)) {
+		t.Fatalf("after answer then failure: %s at %v", got, at)
+	}
+	check(now.Add(3*time.Minute+failedRecently), reachAnswered) // the hour-old answer still counts
 }
 
 // TestUnreachableServerError: the error for a server that cannot be dialed is

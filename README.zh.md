@@ -168,7 +168,7 @@ curl localhost:7778/status             # 节点 ID、连接、账本
 curl localhost:7778/queue              # 名额、正在跑的活和等待队列
 ```
 
-用网络不需要账号。`/v1/models` 列出此刻在线的模型、每个模型有几个节点在服务，以及服务方报告的上下文长度（`context_length`）。最近一小时回答过本节点的模型排在前面，刚失败的排在最后。在线不等于连得上：`bitllm models --test` 会给每个模型发一个很短的请求，告诉你哪些真的能用（脚本用 `--json`，也可以只写要测的模型名）。[网络地图](docs/network-map.md)上的名额总数按模型计算：一个节点分享几个模型就被算几次，所以把各模型加起来会高估容量。
+用网络不需要账号。`/v1/models` 列出此刻在线的模型、每个模型有几个节点在服务，以及服务方报告的上下文长度（`context_length`）。每一项的 `reachable` 是本节点自己看到的情况：`answered`（最近一小时有节点回答过本节点）、`untested`（还没从这里试过）或 `unreachable`（最近 15 分钟里它的每个节点从这里都失败了），`reachable_at` 是那次回答或失败的 unix 时间。列表按这个顺序排，所以从上面挑；`unreachable` 的模型不会从列表里消失，请求照样会发出去；一旦有节点回答，或失败已过 15 分钟，它就回到前面。在线不等于连得上：`bitllm models --test` 会给每个模型发一个很短的请求，告诉你哪些真的能用（脚本用 `--json`，也可以只写要测的模型名）。[网络地图](docs/network-map.md)上的名额总数按模型计算：一个节点分享几个模型就被算几次，所以把各模型加起来会高估容量。
 
 打开 `http://127.0.0.1:7778` 有控制台：给你的 agent 的现成配置、连接测试。网关同时说 OpenAI（`/v1/chat/completions`、`/v1/completions`）和 Anthropic（`/v1/messages`），Claude Code 直接能用：
 
