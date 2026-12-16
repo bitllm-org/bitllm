@@ -35,6 +35,7 @@ package per domain. Tests live with the package they test.
 | `internal/node/` | the running node: libp2p host, DHT, gossip, discovery and relays, the serving queue, inference and the gateway, access rules, receipts, audits, `GET /network`, `GET /logs` |
 | `internal/protocol/` | wire contract: protocol ids, gossip topics, `Announce`, validators, gossip bounds |
 | `internal/account/` | Ethereum-address accounts, signed node claims, the claims store, per-owner credits |
+| `internal/ghpass/` | GitHub passes: the signed pass a `--verified-only` server checks, the issuer (`cmd/bitllm-pass`), and the client side of `bitllm verify` |
 | `internal/members/` | invite tree, revocation, the member set, invite limits |
 | `internal/receipts/` | signed job receipts, gossip limits, pending jobs, per-server pseudonyms |
 | `internal/quota/` | daily credit quotas, reservations and rollover |

@@ -5,6 +5,7 @@ package node
 
 import (
 	"context"
+	"crypto/ed25519"
 	crand "crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/bitllm-org/bitllm/internal/account"
 	"github.com/bitllm-org/bitllm/internal/aci"
+	"github.com/bitllm-org/bitllm/internal/ghpass"
 	"github.com/bitllm-org/bitllm/internal/ledger"
 	"github.com/bitllm-org/bitllm/internal/members"
 	"github.com/bitllm-org/bitllm/internal/models"
@@ -125,6 +127,10 @@ type Config struct {
 	Location         string                 // coarse geohash cell for the node map (network.go); empty = not shown
 	UpdateStatus     func() map[string]any  // what the updater reports, for GET /status; nil = no updater
 	PeerFallback     bool                   // while our own server is down, send requests for its models to peers
+	VerifiedOnly     bool                   // serve only nodes with a GitHub pass (ghpass), quota per GitHub account
+	PassKeys         []ed25519.PublicKey    // pass issuer keys beside ghpass.IssuerKeys (--pass-issuer-key)
+	PassFile         string                 // this node's own pass; "" = DataDir/github-pass.json
+	PassRenewEvery   time.Duration          // how often to reread the pass file and renew it if due; 0 = 10m
 }
 
 // peerInfo is one peer's latest announce and when we heard it. The announce
@@ -138,6 +144,7 @@ type peerInfo struct {
 
 // Node is a running node. Call New, then Gateway for the local API.
 type Node struct {
+	pass         atomic.Pointer[ghpass.Saved] // this node's GitHub pass, if it has one (ghpass.go)
 	cfg          Config
 	aciMu        sync.Mutex
 	aciLast      time.Time                 // next attestation fetch a peer may start (handleACI)
@@ -708,6 +715,7 @@ func (n *Node) joinSeeds(ctx context.Context) {
 		}
 	}
 	go n.discoverLoop(ctx)
+	go n.passLoop(ctx)
 	if n.cfg.Upstream != "" {
 		go n.provideLoop(ctx)
 	}
@@ -807,7 +815,7 @@ func (n *Node) announceLoop(ctx context.Context) {
 			}
 		}
 		free, slots, clamped := announcedSlots(n.cfg.Concurrency, int(n.inflight.Load()))
-		a := protocol.Announce{Version: Version, Models: []string{}, Free: free, Max: slots, Q: n.queueDepth(), Relay: n.cfg.DHTServer || n.cfg.Public}
+		a := protocol.Announce{Version: Version, Models: []string{}, Free: free, Max: slots, Q: n.queueDepth(), Relay: n.cfg.DHTServer || n.cfg.Public, VerifiedOnly: n.cfg.VerifiedOnly}
 		// With sharing off (share.go) the node withdraws its models the way it
 		// does while its upstream is down.
 		if n.upOK.Load() && !n.share.isOff() {

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bitllm-org/bitllm/internal/ghpass"
 	"github.com/bitllm-org/bitllm/internal/protocol"
 	"github.com/bitllm-org/bitllm/internal/receipts"
 	"github.com/libp2p/go-libp2p/core/network"
@@ -146,6 +147,9 @@ type inferReq struct {
 	// names pass; servers that predate the field ignore it, and the TEE then
 	// refuses the sealed body.
 	Headers map[string]string `json:"headers,omitempty"`
+	// Pass is the client's GitHub pass, sent only to a server that announces
+	// VerifiedOnly. Older servers ignore it.
+	Pass *ghpass.Pass `json:"pass,omitempty"`
 }
 
 type inferHdr struct {
@@ -853,7 +857,7 @@ func (n *Node) handleInfer(s network.Stream) {
 		reply(403, denyMsg(e))
 		return
 	}
-	status, msg, a := n.admitWithAddr(remote, remoteAddr, meta.Model, time.Now(), wait, amount)
+	status, msg, a := n.admitWithPass(remote, remoteAddr, n.passSub(remote, req.Pass), meta.Model, time.Now(), wait, amount)
 	if a.w == nil && status != 0 {
 		reply(status, msg)
 		return
@@ -992,7 +996,7 @@ func (n *Node) inferSealed(ctx context.Context, p peer.ID, path string, body []b
 	w http.ResponseWriter, wait time.Duration, sealed map[string]string) (started bool, err error) {
 	n.addRelayPaths(p)
 	proto := p2pproto.ID(protocol.InferProto2)
-	req := inferReq{Job: rand.Text(), Path: path, Body: body, Headers: sealed}
+	req := inferReq{Job: rand.Text(), Path: path, Body: body, Headers: sealed, Pass: n.passFor(p)}
 	if wait > 0 {
 		req.Wait, req.Progress = wait.Milliseconds(), true
 	}
