@@ -1,17 +1,19 @@
 package ghpass
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -77,29 +79,23 @@ func TestPassVerify(t *testing.T) {
 	}
 }
 
-// fakeGitHub serves the device flow and /user. Tokens are "tok-<id>-<ageDays>".
-func fakeGitHub(t *testing.T, pending int) *httptest.Server {
-	var polls atomic.Int32
+// fakeGitHub trades codes "code-<id>-<ageDays>" for tokens "tok-<id>-<ageDays>"
+// and serves /user for them.
+func fakeGitHub(t *testing.T) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/login/device/code":
-			r.ParseForm()
-			if r.Form.Get("client_id") != "cid" {
-				http.Error(w, "bad client", 400)
-				return
-			}
-			json.NewEncoder(w).Encode(DeviceCode{DeviceCode: "dev", UserCode: "ABCD-1234", VerificationURI: "https://github.com/login/device", ExpiresIn: 60, Interval: 0})
 		case "/login/oauth/access_token":
 			r.ParseForm()
-			if r.Form.Get("device_code") != "dev" {
-				http.Error(w, "bad code", 400)
+			if r.Form.Get("client_id") != "cid" || r.Form.Get("client_secret") != "csecret" {
+				fmt.Fprint(w, `{"error":"incorrect_client_credentials"}`)
 				return
 			}
-			if int(polls.Add(1)) <= pending {
-				fmt.Fprint(w, `{"error":"authorization_pending"}`)
+			code := r.Form.Get("code")
+			if !strings.HasPrefix(code, "code-") {
+				fmt.Fprint(w, `{"error":"bad_verification_code"}`)
 				return
 			}
-			fmt.Fprint(w, `{"access_token":"tok-7-400"}`)
+			fmt.Fprintf(w, `{"access_token":"tok-%s"}`, strings.TrimPrefix(code, "code-"))
 		case "/user":
 			var id, age int
 			if _, err := fmt.Sscanf(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), "tok-%d-%d", &id, &age); err != nil {
@@ -116,8 +112,8 @@ func fakeGitHub(t *testing.T, pending int) *httptest.Server {
 func testIssuer(t *testing.T, gh string) (*Issuer, ed25519.PublicKey, string) {
 	pub, priv := testKey(t)
 	dir := t.TempDir()
-	is, err := NewIssuer(IssuerConfig{Key: priv, Secret: []byte("0123456789abcdef0123"), ClientID: "cid",
-		MinAge: 90 * 24 * time.Hour, NodesPerDay: 2, LoginsPerDay: 3, GitHubAPI: gh,
+	is, err := NewIssuer(IssuerConfig{Key: priv, Secret: []byte("0123456789abcdef0123"), ClientID: "cid", ClientSecret: "csecret",
+		PublicURL: "https://pass.example", MinAge: 90 * 24 * time.Hour, NodesPerDay: 2, LoginsPerDay: 3, GitHubAPI: gh, GitHubWeb: gh,
 		StorePath: filepath.Join(dir, "store.json"), BannedPath: filepath.Join(dir, "banned.txt")})
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +130,7 @@ func status(err error) int {
 }
 
 func TestIssuer(t *testing.T) {
-	gh := fakeGitHub(t, 0)
+	gh := fakeGitHub(t)
 	defer gh.Close()
 	is, pub, dir := testIssuer(t, gh.URL)
 	ctx, now := t.Context(), time.Now()
@@ -219,36 +215,74 @@ func TestIssuer(t *testing.T) {
 	}
 }
 
-// The whole client path: device flow against a fake GitHub, login and renew
-// over the issuer's HTTP API, saving and loading the pass file.
-func TestClientFlow(t *testing.T) {
-	gh := fakeGitHub(t, 2)
+// The whole browser sign-in: open the start page, come back from GitHub to
+// the callback, and the CLI's poll collects the pass, once.
+func TestBrowserFlow(t *testing.T) {
+	gh := fakeGitHub(t)
 	defer gh.Close()
 	is, pub, _ := testIssuer(t, gh.URL)
 	srv := httptest.NewServer(is.Handler())
 	defer srv.Close()
 	ctx := t.Context()
+	get := func(u string) (int, string) {
+		resp, err := http.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, string(b)
+	}
 
-	c := &Client{Issuer: srv.URL, GitHub: gh.URL}
+	c := &Client{Issuer: srv.URL}
 	cfg, err := c.Config(ctx)
-	if err != nil || cfg.GitHubClientID != "cid" || cfg.MinAgeDays != 90 {
+	if err != nil || cfg.MinAgeDays != 90 {
 		t.Fatalf("config %+v %v", cfg, err)
 	}
 	if k, err := ParseKey(cfg.PublicKey); err != nil || !k.Equal(pub) {
 		t.Fatalf("public key %q", cfg.PublicKey)
 	}
-	dc, err := c.StartDevice(ctx, cfg.GitHubClientID)
-	if err != nil || dc.UserCode != "ABCD-1234" {
-		t.Fatalf("device %+v %v", dc, err)
+	node := "12D3KooWNodeXYZ123"
+	key, link := c.Begin(node)
+	if strings.Contains(link, key) {
+		t.Fatal("the link carries the poll key itself")
 	}
-	tok, err := c.WaitDevice(ctx, cfg.GitHubClientID, dc)
-	if err != nil || tok != "tok-7-400" {
-		t.Fatalf("token %q %v", tok, err)
+	h := hashToken(key)
+
+	// Before the browser comes back, a poll says "not yet".
+	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	if _, err := c.Wait(short, key, 50*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("early poll: %v", err)
 	}
-	s, err := c.Login(ctx, tok, "nodeA")
-	if err != nil {
-		t.Fatal(err)
+	cancel()
+
+	code, body := get(link)
+	if code != 200 || !strings.Contains(body, ShortNode(node)) || !strings.Contains(body, "state="+h) ||
+		!strings.Contains(body, "/login/oauth/authorize") || !strings.Contains(body, url.QueryEscape("https://pass.example/v1/callback")) {
+		t.Fatalf("start page %d: %s", code, body)
 	}
+	// The same hash with another node is refused: a link cannot be re-aimed.
+	if code, _ := get(srv.URL + "/v1/start?h=" + h + "&node=other"); code != 400 {
+		t.Fatalf("re-aimed link: %d", code)
+	}
+	if code, _ := get(srv.URL + "/v1/callback?state=" + strings.Repeat("0", 64) + "&code=code-7-400"); code != 400 {
+		t.Fatalf("unknown state: %d", code)
+	}
+	if code, body := get(srv.URL + "/v1/callback?state=" + h + "&code=code-7-400"); code != 200 || !strings.Contains(body, "Signed in") {
+		t.Fatalf("callback %d: %s", code, body)
+	}
+	s, err := c.Wait(ctx, key, 50*time.Millisecond)
+	if err != nil || s.Pass.Verify(node, time.Now(), []ed25519.PublicKey{pub}) != nil || s.Renew == "" {
+		t.Fatalf("collected %+v %v", s, err)
+	}
+	// Collected once only.
+	short, cancel = context.WithTimeout(ctx, 300*time.Millisecond)
+	if _, err := c.Wait(short, key, 50*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("second collect: %v", err)
+	}
+	cancel()
+	var ie *IssuerError
+
 	path := filepath.Join(t.TempDir(), FileName)
 	if err := s.Save(path); err != nil {
 		t.Fatal(err)
@@ -257,16 +291,25 @@ func TestClientFlow(t *testing.T) {
 		t.Fatalf("pass file mode %v", st.Mode())
 	}
 	got, err := Load(path)
-	if err != nil || got.Pass != s.Pass || got.Renew == "" || got.Issuer != srv.URL {
+	if err != nil || got.Pass != s.Pass || got.Issuer != srv.URL {
 		t.Fatalf("load %+v %v", got, err)
 	}
 	if err := c.Renew(ctx, got, "nodeB"); err != nil || got.Pass.Verify("nodeB", time.Now(), []ed25519.PublicKey{pub}) != nil {
 		t.Fatalf("renew %+v %v", got.Pass, err)
 	}
 	got.Renew = "wrong"
-	var ie *IssuerError
 	if err := c.Renew(ctx, got, "nodeB"); !errors.As(err, &ie) || ie.Status != 401 {
 		t.Fatalf("wrong renew token: %v", err)
+	}
+
+	// A too-young account: the page says why, and so does the CLI.
+	key2, link2 := c.Begin(node)
+	get(link2)
+	if code, body := get(srv.URL + "/v1/callback?state=" + hashToken(key2) + "&code=code-8-10"); code != 403 || !strings.Contains(body, "too new") {
+		t.Fatalf("young account page %d: %s", code, body)
+	}
+	if _, err := c.Wait(ctx, key2, 50*time.Millisecond); !errors.As(err, &ie) || ie.Status != 403 || !strings.Contains(ie.Msg, "too new") {
+		t.Fatalf("young account poll: %v", err)
 	}
 	if s, err := Load(filepath.Join(t.TempDir(), "none.json")); s != nil || err != nil {
 		t.Fatalf("missing file: %v %v", s, err)

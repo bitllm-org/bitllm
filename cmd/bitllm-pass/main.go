@@ -83,7 +83,8 @@ func serve(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	listen := fs.String("listen", "127.0.0.1:8790", "HTTP address (put TLS in front)")
 	keyFile := fs.String("key", "issuer.key", "issuer key file from keygen")
-	clientID := fs.String("github-client-id", os.Getenv("GITHUB_CLIENT_ID"), "GitHub OAuth app client id, with device flow on (default $GITHUB_CLIENT_ID)")
+	clientID := fs.String("github-client-id", os.Getenv("GITHUB_CLIENT_ID"), "GitHub OAuth app client id (default $GITHUB_CLIENT_ID)")
+	publicURL := fs.String("public-url", "https://pass.bitllm.org", "where browsers reach this issuer; the OAuth app's callback URL is this plus /v1/callback")
 	minAge := fs.Int("min-age-days", 90, "youngest GitHub account that gets a pass, in days")
 	ttl := fs.Duration("ttl", 24*time.Hour, "how long a pass lasts; a ban takes effect within it (at most 48h)")
 	nodes := fs.Int("nodes-per-day", 5, "most distinct node ids one GitHub account may hold passes for in 24 h")
@@ -91,11 +92,15 @@ func serve(args []string) {
 	banned := fs.String("banned", "banned.txt", "file of banned Subs, one per line, # comments; read again when it changes")
 	fs.Parse(args)
 
+	if *clientID == "" || os.Getenv("GITHUB_CLIENT_SECRET") == "" {
+		log.Fatal("need --github-client-id (or $GITHUB_CLIENT_ID) and $GITHUB_CLIENT_SECRET")
+	}
 	key, secret, err := loadKey(*keyFile)
 	if err != nil {
 		log.Fatal(err)
 	}
 	is, err := ghpass.NewIssuer(ghpass.IssuerConfig{Key: key, Secret: secret, ClientID: *clientID,
+		ClientSecret: os.Getenv("GITHUB_CLIENT_SECRET"), PublicURL: strings.TrimRight(*publicURL, "/"),
 		MinAge: time.Duration(*minAge) * 24 * time.Hour, TTL: *ttl, NodesPerDay: *nodes,
 		StorePath: *storePath, BannedPath: *banned})
 	if err != nil {

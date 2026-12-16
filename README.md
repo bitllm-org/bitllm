@@ -607,8 +607,9 @@ bitllm --upstream http://localhost:8000/v1 --model ... --verified-only --free-da
 - A verified node is served like a member, on any free slot. Every other node, members included, gets
   `403 not verified: this server serves only nodes signed in with a GitHub account. Run
   bitllm verify once, then ask again`, and its gateway tries other servers.
-- To get verified, run `bitllm verify` and enter the code it prints at github.com/login/device. It
-  asks GitHub for no permissions. The pass issuer at pass.bitllm.org sees your GitHub id and account
+- To get verified, run `bitllm verify`. It opens your browser; sign in with GitHub there and the
+  terminal picks it up. On a machine without a browser, `bitllm verify --no-browser` prints a link
+  to open on any device. It asks GitHub for no permissions. The pass issuer at pass.bitllm.org sees your GitHub id and account
   age; servers see only an opaque account id, never your GitHub name. Your node sends the pass only
   to servers that announce `--verified-only`.
 - A pass lasts a day and the running node renews it. One GitHub account can hold passes for 5 node

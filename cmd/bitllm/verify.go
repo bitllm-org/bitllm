@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/bitllm-org/bitllm/internal/ghpass"
@@ -16,7 +19,8 @@ import (
 const verifyUsage = `bitllm verify: sign in with GitHub so servers that give away free
 capacity (started with --verified-only) serve this node.
 
-  bitllm verify            sign in (opens a code to enter at github.com/login/device)
+  bitllm verify            sign in with GitHub in the browser
+  bitllm verify --no-browser   print the link instead (for a server over ssh)
   bitllm verify status     show this node's pass
 
 The issuer sees your GitHub id and account age, nothing else, and asks GitHub
@@ -29,6 +33,7 @@ func verifyCmd(args []string, home string) {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	data := fs.String("data", filepath.Join(home, ".bitllm"), "identity and ledger directory")
 	issuer := fs.String("issuer", ghpass.DefaultIssuer, "pass issuer URL")
+	noBrowser := fs.Bool("no-browser", false, "print the sign-in link instead of opening a browser")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, verifyUsage) }
 	sub := "login"
 	if len(args) > 0 && args[0] == "status" {
@@ -68,25 +73,22 @@ func verifyCmd(args []string, home string) {
 	c := &ghpass.Client{Issuer: *issuer}
 	cfg, err := c.Config(ctx)
 	if err != nil {
-		fail(err)
+		fail(fmt.Errorf("pass issuer %s: %w", *issuer, err))
 	}
-	if cfg.GitHubClientID == "" {
-		fail(fmt.Errorf("the issuer at %s has no GitHub app set up yet", *issuer))
+	pollKey, link := c.Begin(self.String())
+	fmt.Printf("Sign in with GitHub in your browser. The page shows the code %s for this node.\n\n", ghpass.ShortNode(self.String()))
+	if *noBrowser || openBrowser(link) != nil {
+		fmt.Printf("Open this link (on any device):\n\n    %s\n\n", link)
+	} else {
+		fmt.Printf("If no browser opened, open this link (on any device):\n\n    %s\n\n", link)
 	}
-	dc, err := c.StartDevice(ctx, cfg.GitHubClientID)
-	if err != nil {
-		fail(err)
-	}
-	fmt.Printf("Open %s and enter the code:\n\n    %s\n\n", dc.VerificationURI, dc.UserCode)
 	if cfg.MinAgeDays > 0 {
 		fmt.Printf("The GitHub account must be at least %d days old.\n", cfg.MinAgeDays)
 	}
-	fmt.Println("Waiting for you to approve...")
-	token, err := c.WaitDevice(ctx, cfg.GitHubClientID, dc)
-	if err != nil {
-		fail(err)
-	}
-	s, err := c.Login(ctx, token, self.String())
+	fmt.Println("Waiting for the sign-in...")
+	wctx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	s, err := c.Wait(wctx, pollKey, 2*time.Second)
 	if err != nil {
 		fail(err)
 	}
@@ -96,4 +98,21 @@ func verifyCmd(args []string, home string) {
 	fmt.Printf("Verified. Pass for %s saved to %s, valid until %s.\n", self, path,
 		time.Unix(s.Pass.Exp, 0).Format(time.RFC3339))
 	fmt.Println("A running node picks it up within 10 minutes; restart it to use it now.")
+}
+
+// openBrowser opens link in the default browser.
+func openBrowser(link string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", link)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", link)
+	default:
+		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+			return errors.New("no display")
+		}
+		cmd = exec.Command("xdg-open", link)
+	}
+	return cmd.Start()
 }

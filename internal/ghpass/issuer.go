@@ -27,7 +27,10 @@ import (
 type IssuerConfig struct {
 	Key          ed25519.PrivateKey
 	Secret       []byte        // keys Sub: without it nobody can tell which GitHub account a Sub is
-	ClientID     string        // the GitHub OAuth app clients sign in with (device flow)
+	ClientID     string        // the GitHub OAuth app people sign in with
+	ClientSecret string        // its secret: the code GitHub returns is traded here, never on a client
+	PublicURL    string        // where browsers reach this issuer, e.g. https://pass.bitllm.org; the app's callback is PublicURL + "/v1/callback"
+	GitHubWeb    string        // https://github.com, or a test server
 	MinAge       time.Duration // youngest GitHub account that gets a pass
 	TTL          time.Duration // how long a pass lasts; a ban takes effect within it
 	NodesPerDay  int           // most distinct node ids one account may hold passes for in 24 h
@@ -54,6 +57,10 @@ type Issuer struct {
 	byRT map[string]string  // renew hash -> Sub
 	save *store.Debounced
 
+	webMu   sync.Mutex
+	logins  map[string]*webLogin // by hash of the client's poll key
+	webSeen time.Time            // last sweep of expired logins
+
 	banMu    sync.Mutex
 	banned   map[string]bool
 	banStamp time.Time
@@ -61,6 +68,9 @@ type Issuer struct {
 
 // NewIssuer loads the store at cfg.StorePath.
 func NewIssuer(cfg IssuerConfig) (*Issuer, error) {
+	if cfg.GitHubWeb == "" {
+		cfg.GitHubWeb = "https://github.com"
+	}
 	if cfg.GitHubAPI == "" {
 		cfg.GitHubAPI = "https://api.github.com"
 	}
@@ -82,7 +92,7 @@ func NewIssuer(cfg IssuerConfig) (*Issuer, error) {
 	if len(cfg.Secret) < 16 {
 		return nil, errors.New("issuer secret must be at least 16 bytes")
 	}
-	is := &Issuer{cfg: cfg, recs: map[string]*record{}, byRT: map[string]string{}}
+	is := &Issuer{cfg: cfg, recs: map[string]*record{}, byRT: map[string]string{}, logins: map[string]*webLogin{}}
 	if b, err := os.ReadFile(cfg.StorePath); err == nil {
 		if err := json.Unmarshal(b, &is.recs); err != nil {
 			return nil, fmt.Errorf("store %s: %w", cfg.StorePath, err)
@@ -280,12 +290,7 @@ func hashToken(t string) string {
 	return hex.EncodeToString(h[:])
 }
 
-// LoginRequest, RenewRequest and Response are the issuer's HTTP API.
-type LoginRequest struct {
-	GitHubToken string `json:"github_token"`
-	Node        string `json:"node"`
-}
-
+// RenewRequest and Response are the issuer's JSON API.
 type RenewRequest struct {
 	Renew string `json:"renew"`
 	Node  string `json:"node"`
@@ -299,9 +304,8 @@ type Response struct {
 
 // Config is what GET /v1/config tells a client.
 type Config struct {
-	GitHubClientID string `json:"github_client_id"`
-	MinAgeDays     int    `json:"min_age_days"`
-	PublicKey      string `json:"public_key"`
+	MinAgeDays int    `json:"min_age_days"`
+	PublicKey  string `json:"public_key"`
 }
 
 // Handler serves the issuer API.
@@ -309,23 +313,11 @@ func (is *Issuer) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/config", func(w http.ResponseWriter, r *http.Request) {
 		pub := is.cfg.Key.Public().(ed25519.PublicKey)
-		writeJSON(w, 200, Config{GitHubClientID: is.cfg.ClientID, MinAgeDays: int(is.cfg.MinAge.Hours() / 24),
-			PublicKey: encodeKey(pub)})
+		writeJSON(w, 200, Config{MinAgeDays: int(is.cfg.MinAge.Hours() / 24), PublicKey: encodeKey(pub)})
 	})
-	mux.HandleFunc("POST /v1/login", func(w http.ResponseWriter, r *http.Request) {
-		var req LoginRequest
-		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
-			writeJSON(w, 400, Response{Error: "bad json"})
-			return
-		}
-		p, rt, err := is.Login(r.Context(), req.GitHubToken, req.Node, time.Now())
-		if err != nil {
-			writeErr(w, err)
-			return
-		}
-		log.Printf("login sub=%s node=%s", p.Sub, p.Node)
-		writeJSON(w, 200, Response{Pass: &p, Renew: rt})
-	})
+	mux.HandleFunc("GET /v1/start", is.webStart)
+	mux.HandleFunc("GET /v1/callback", is.webCallback)
+	mux.HandleFunc("POST /v1/poll", is.webPoll)
 	mux.HandleFunc("POST /v1/renew", func(w http.ResponseWriter, r *http.Request) {
 		var req RenewRequest
 		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req) != nil {
