@@ -110,3 +110,25 @@ func TestAskModelSlow(t *testing.T) {
 		t.Fatalf("state %q", state)
 	}
 }
+
+// The plain list says what the node saw itself, and nothing for a model it
+// has not tried or a node too old to say.
+func TestModelsListSaysWhatTheNodeSaw(t *testing.T) {
+	now := time.Now()
+	text := describeModels([]modelResult{
+		{listedModel: listedModel{ID: "works", Nodes: 1, Reachable: "answered", ReachableAt: now.Add(-3 * time.Minute).Unix()}},
+		{listedModel: listedModel{ID: "new", Nodes: 1, Reachable: "untested"}},
+		{listedModel: listedModel{ID: "far", Nodes: 1, Reachable: "unreachable", ReachableAt: now.Unix()}},
+		{listedModel: listedModel{ID: "old", Nodes: 1}},
+	}, false)
+	for _, want := range []string{
+		"works\n      1 node, answered here 3 minutes ago\n",
+		"new\n      1 node\n",
+		"far\n      1 node, could not be reached from here just now\n",
+		"old\n      1 node\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+}

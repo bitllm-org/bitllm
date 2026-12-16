@@ -248,8 +248,12 @@ curl localhost:7778/queue              # slots, running jobs and the wait list
 ```
 
 No account is needed to use the network. `/v1/models` lists what is online right now, with the
-number of nodes serving each one and, when the servers state it, the `context_length`. Models that
-answered this node in the last hour come first, and ones that just failed come last. Online does
+number of nodes serving each one and, when the servers state it, the `context_length`. Each entry's
+`reachable` says what this node saw itself: `answered` (a server answered it in the last hour),
+`untested` (not tried from here yet), or `unreachable` (every server failed from here in the last 15
+minutes), with `reachable_at` the unix time of that answer or failure. The list is in that order, so
+pick from the top. An `unreachable` model stays listed and requests for it are still sent; it moves
+back up once a server answers or the failure is 15 minutes old. Online does
 not mean reachable: `bitllm models --test` sends each model a short request and says which answer
 (`--json` for a script, or name the models to test). Slot totals on the [network map](docs/network-map.md) count a node
 once per model it serves, so adding up the models overstates capacity.

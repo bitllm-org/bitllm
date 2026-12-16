@@ -217,14 +217,26 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// What this node saw last: a model that answered it goes first, and one
-	// whose every server just failed goes last.
-	const answered, unknown, failing = 0, 1, 2
-	seen := map[string]int{}
+	// whose every server failed recently goes last, with the state in the
+	// entry. Announcing a model does not show it can be reached from here,
+	// and agents pick names off this list for their users' settings.
+	rankOf := map[string]int{reachAnswered: 0, reachUntested: 1, reachUnreachable: 2}
+	seen := map[string]string{}
+	seenAt := map[string]time.Time{}
+	note := func(m, state string, at time.Time) {
+		best, ok := seen[m]
+		switch {
+		case !ok || rankOf[state] < rankOf[best]:
+			seen[m], seenAt[m] = state, at
+		case state == best && at.After(seenAt[m]):
+			seenAt[m] = at
+		}
+	}
 	own := n.contexts()
 	for _, m := range n.modelNames() {
 		if n.ownModel(m) {
 			nodes[m]++
-			seen[m] = answered
+			note(m, reachAnswered, time.Time{})
 			shortest(m, own[m])
 		}
 	}
@@ -238,15 +250,8 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 				peersOf[m] = append(peersOf[m], p.String())
 			}
 			shortest(m, a.Context[strings.TrimPrefix(m, protocol.SealedPrefix)])
-			state := unknown
-			if cooling, recent := n.peerMem.rank(p, m, now); cooling {
-				state = failing
-			} else if recent {
-				state = answered
-			}
-			if best, ok := seen[m]; !ok || state < best {
-				seen[m] = state
-			}
+			state, at := n.peerMem.seen(p, m, now)
+			note(m, state, at)
 		}
 	}
 	names := make([]string, 0, len(nodes))
@@ -258,7 +263,7 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	sort.Slice(names, func(i, j int) bool {
-		if a, b := seen[names[i]], seen[names[j]]; a != b {
+		if a, b := rankOf[seen[names[i]]], rankOf[seen[names[j]]]; a != b {
 			return a < b
 		}
 		return names[i] < names[j]
@@ -266,7 +271,10 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 	data := []map[string]any{}
 	for _, m := range names {
 		_, canonical := models.Manifest[strings.TrimPrefix(m, protocol.SealedPrefix)]
-		entry := map[string]any{"id": m, "object": "model", "owned_by": "bitllm", "nodes": nodes[m], "canonical": canonical, "privacy": privacyOf(m)}
+		entry := map[string]any{"id": m, "object": "model", "owned_by": "bitllm", "nodes": nodes[m], "canonical": canonical, "privacy": privacyOf(m), "reachable": seen[m]}
+		if at := seenAt[m]; !at.IsZero() {
+			entry["reachable_at"] = at.Unix()
+		}
 		if withPeers {
 			ps := peersOf[m]
 			sort.Strings(ps)
