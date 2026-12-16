@@ -123,6 +123,7 @@ type Config struct {
 	Auditors         []peer.ID              // auditors tried first
 	AuditServe       bool                   // announce the models our server can score, so others may use us as an auditor
 	Location         string                 // coarse geohash cell for the node map (network.go); empty = not shown
+	Name             string                 // what the operator calls this node, announced to everyone (--name); empty = none
 	UpdateStatus     func() map[string]any  // what the updater reports, for GET /status; nil = no updater
 	PeerFallback     bool                   // while our own server is down, send requests for its models to peers
 }
@@ -821,6 +822,7 @@ func (n *Node) announceLoop(ctx context.Context) {
 			a.Audit = scorable
 			a.Weights = n.cfg.Weights
 			a.Loc = n.cfg.Location
+			a.Name = n.cfg.Name
 			a.Context = n.contexts()
 			omitted = capAnnounce(&a)
 			if n.cfg.E2EEOnly {

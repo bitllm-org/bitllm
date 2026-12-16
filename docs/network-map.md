@@ -58,6 +58,8 @@ gossip, its own announce included:
   (Peer ids and their cells do travel in the gossip itself; anyone running a node can see them.)
 - A cell with a single node still says "someone in this region serves model X". That is what the
   operator opted into with `--location`.
+- The map never shows the name a node chose with `--name`. The leaderboard does, next to its models, so
+  a node that sets both a name and a location can be matched to its cell by the models it serves.
 
 Old nodes ignore the `loc` field; nodes from this version ignore a `loc` they cannot read and
 cut finer cells down to 3 characters, so the format can change later without breaking anyone.

@@ -46,6 +46,8 @@ const (
 	MaxModelName      = 128
 	MaxAnnounceSlots  = 256
 	MaxLocJSON        = 16 // longest "loc" we accept from a peer (later versions may send other forms)
+	MaxNodeName       = 32 // longest --name
+	MaxNameJSON       = 64 // longest "name" we accept from a peer (later versions may allow more)
 	MaxQueueDepth     = 64 // waiters one server holds; see the queue package
 )
 
@@ -68,6 +70,8 @@ type Announce struct {
 	Sealed []string `json:"sealed,omitempty"` // models this node serves only sealed to a TEE (--e2ee-only). It is a claim: a client checks the TEE's attestation itself before it seals anything
 	// Added in v0.8.16:
 	Context map[string]int `json:"ctx,omitempty"` // model -> context length in tokens, as the model server states it
+	// Added in v0.8.19:
+	Name string `json:"name,omitempty"` // what the operator calls the node (--name). Anyone can choose any name: show it, never trust it. Read it through NodeName
 }
 
 // MaxContext is the longest context an announce may state, in tokens.
@@ -108,13 +112,41 @@ func ValidModelName(s string) bool {
 	return true
 }
 
+// ValidNodeName reports whether s may name a node: 2 to MaxNodeName ASCII
+// letters, digits, spaces and "._-", with a letter or digit at both ends. Plain
+// ASCII, so that no name can be drawn to look like another or break a page.
+func ValidNodeName(s string) bool {
+	if len(s) < 2 || len(s) > MaxNodeName {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || ('0' <= c && c <= '9'):
+		case strings.IndexByte(" ._-", c) >= 0 && i > 0 && i < len(s)-1:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// NodeName is the name a announces, or "" when it has none or one this version
+// does not accept. Such an announce is still good: only the name is left out.
+func (a *Announce) NodeName() string {
+	if !ValidNodeName(a.Name) {
+		return ""
+	}
+	return a.Name
+}
+
 // ValidAnnounce reports whether a is a well formed announce we would store.
 // Audit and sealed entries and weights keys must be announced models, so they
 // pass the same name check. An announce with no models is valid only from a relay.
 func ValidAnnounce(a *Announce) bool {
 	if (len(a.Models) == 0 && !a.Relay) || len(a.Models) > MaxAnnounceModels ||
 		a.Free < 0 || a.Max < 1 || a.Free > a.Max || a.Max > MaxAnnounceSlots || len(a.Version) > 64 ||
-		len(a.Loc) > MaxLocJSON || a.Q < 0 || a.Q > MaxQueueDepth*64 {
+		len(a.Loc) > MaxLocJSON || len(a.Name) > MaxNameJSON || a.Q < 0 || a.Q > MaxQueueDepth*64 {
 		return false
 	}
 	served := map[string]bool{}

@@ -23,7 +23,7 @@ func TestAskPeer(t *testing.T) {
 	boot := testNode(t, ctx, Config{})
 	bs := boot.Addrs()[:1]
 	client := testNode(t, ctx, Config{Bootstrap: bs})
-	a := testNode(t, ctx, Config{Bootstrap: bs, Upstream: up.URL + "/v1", Models: map[string]string{"ds": "local-ds"}})
+	a := testNode(t, ctx, Config{Bootstrap: bs, Name: "ana-gpu", Upstream: up.URL + "/v1", Models: map[string]string{"ds": "local-ds"}})
 	b := testNode(t, ctx, Config{Bootstrap: bs, Upstream: up.URL + "/v1", Models: map[string]string{"ds": "local-ds"}})
 	for deadline := time.Now().Add(20 * time.Second); len(client.candidates("ds")) < 2; {
 		if time.Now().After(deadline) {
@@ -59,9 +59,14 @@ func TestAskPeer(t *testing.T) {
 			ID    string   `json:"id"`
 			Peers []string `json:"peers"`
 		} `json:"data"`
+		Names map[string]string `json:"names"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
 		t.Fatal(err)
+	}
+	// Only the node that chose a name has one.
+	if len(list.Names) != 1 || list.Names[a.host.ID().String()] != "ana-gpu" {
+		t.Fatalf("names = %v", list.Names)
 	}
 	for _, m := range list.Data {
 		if m.ID == "ds" {

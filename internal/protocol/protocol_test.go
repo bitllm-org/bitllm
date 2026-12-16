@@ -107,3 +107,24 @@ func TestAnnounceLocLimit(t *testing.T) {
 		t.Fatal("a longer loc must be refused")
 	}
 }
+
+func TestNodeName(t *testing.T) {
+	for s, want := range map[string]bool{
+		"lyber": true, "Ana GPU 2": true, "a.b_c-d": true, strings.Repeat("x", MaxNodeName): true,
+		"": false, "x": false, " ab": false, "ab ": false, "-ab": false, "a<b>c": false, "a\nb": false,
+		"nаme": false /* a Cyrillic a */, strings.Repeat("x", MaxNodeName+1): false,
+	} {
+		if got := ValidNodeName(s); got != want {
+			t.Errorf("ValidNodeName(%q) = %v", s, got)
+		}
+	}
+	// A name this version cannot show does not cost the node its announce,
+	// unless it is too long to keep.
+	a := Announce{Models: []string{"m"}, Free: 1, Max: 1, Name: "<b>bold</b>"}
+	if !ValidAnnounce(&a) || a.NodeName() != "" {
+		t.Fatal("a name we do not accept must be left out, and the announce kept")
+	}
+	if a.Name = strings.Repeat("x", MaxNameJSON+1); ValidAnnounce(&a) {
+		t.Fatal("a name past MaxNameJSON must be refused")
+	}
+}

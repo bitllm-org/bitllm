@@ -166,6 +166,9 @@ bitllm --upstream http://localhost:8000/v1 --concurrency 2
   your city, e.g. `--location 52.52,13.40`; the node announces only a cell of about 150 km, never the
   point. The map at bitllm.org shows only nodes that opted in. Without it your node is counted as
   "no location". Details: [docs/network-map.md](docs/network-map.md).
+- `--name NAME` (optional): a public name for your node, e.g. `--name ana-gpu`. The leaderboard at
+  bitllm.org shows it. 2 to 32 letters, digits, spaces and `._-`. Every node can read it, and nobody
+  checks it: anyone can choose any name.
 
 ### More flags
 

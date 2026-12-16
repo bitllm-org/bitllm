@@ -28,6 +28,7 @@ import (
 	"github.com/bitllm-org/bitllm/internal/models"
 	"github.com/bitllm-org/bitllm/internal/netmap"
 	"github.com/bitllm-org/bitllm/internal/node"
+	"github.com/bitllm-org/bitllm/internal/protocol"
 	"github.com/bitllm-org/bitllm/internal/tui"
 	"github.com/bitllm-org/bitllm/internal/update"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -360,6 +361,7 @@ func main() {
 	flag.Var(&auditors, "auditor", "with --audit: peer id of an auditor to try first (repeatable; default: the BitLLM maintainers' node; none: no preferred auditor)")
 	flag.BoolVar(&cfg.AuditServe, "audit-serve", false, "offer to be an auditor: if your server returns prompt logprobs (vLLM), announce that this node can score answers for other nodes' --audit (they pay for it like any request)")
 	location := flag.String("location", "", "where to show this node on the bitllm.org map: LAT,LON of any point in your city, e.g. 52.52,13.40. Only a ~156 km cell is announced, never the point. Default: not shown")
+	flag.StringVar(&cfg.Name, "name", "", "a public name for this node, shown on the leaderboard at bitllm.org: 2 to 32 letters, digits, spaces and ._-, e.g. ana-gpu. Every node can read it, and nothing proves it. Default: none")
 	autoUpdate := flag.Bool("auto-update", true, "check for a newer release after startup, install it, and restart into it when the node is idle; --auto-update=false stays on this version")
 	flag.Parse()
 	if *showVersion {
@@ -464,6 +466,9 @@ func main() {
 		log.Fatalf("--location %s: %v", *location, err)
 	}
 	cfg.Location = loc
+	if cfg.Name != "" && !protocol.ValidNodeName(cfg.Name) {
+		log.Fatalf("--name %q: want 2 to %d letters, digits, spaces and ._- with a letter or digit at both ends", cfg.Name, protocol.MaxNodeName)
+	}
 	if len(weights) > 0 {
 		cfg.Weights = map[string]string{}
 		for _, w := range weights {

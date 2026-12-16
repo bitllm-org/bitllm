@@ -230,8 +230,11 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	withPeers := r.URL.Query().Get("peers") == "1"
-	peersOf := map[string][]string{}
+	peersOf, peerNames := map[string][]string{}, map[string]string{}
 	for p, a := range n.alive() {
+		if name := a.NodeName(); name != "" {
+			peerNames[p.String()] = name
+		}
 		for _, m := range a.Models {
 			nodes[m]++
 			if withPeers {
@@ -278,7 +281,11 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 		}
 		data = append(data, entry)
 	}
-	json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+	out := map[string]any{"object": "list", "data": data}
+	if withPeers {
+		out["names"] = peerNames // peer id -> the name its operator chose (--name)
+	}
+	json.NewEncoder(w).Encode(out)
 }
 
 func (n *Node) complete(path string) http.HandlerFunc {

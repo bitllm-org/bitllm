@@ -103,6 +103,7 @@ bitllm --upstream http://localhost:8000/v1 --concurrency 2
 - 来自其他节点的请求会被收窄：节点只转发已知字段，图片只收 `data:`，每个 `/completions` 请求只有一个 prompt。`--peer-field NAME` 可以加字段。你自己发给自己服务的请求不受影响。
 - 图片：如果你的服务限制了每个 prompt 的图片数（vLLM 的 `--limit-mm-per-prompt`），节点会从服务第一次拒绝里学到这个上限，之后只发最新的图片，旧的用一句短说明代替。Agent 每一轮都会把整个会话的截图再发一遍，这样长会话才不会撞上限。不用设置；改上限后重启节点。
 - `--location LAT,LON`（可选）：声明一个粗略位置，给 bitllm.org 的地图用。填城市里任意一点，比如 `--location 52.52,13.40`；节点只广播大约 150 公里的格子，永远不发这个点。不加就记为"没有位置"。细节见 [docs/network-map.md](docs/network-map.md)。
+- `--name NAME`（可选）：给节点起一个公开的名字，比如 `--name ana-gpu`，bitllm.org 的排行榜会显示它。2 到 32 个英文字母、数字、空格或 `._-`。所有节点都能看到，也没有人核实：谁都可以起任何名字。
 
 ### 更多参数
 
