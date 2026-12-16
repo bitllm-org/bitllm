@@ -593,6 +593,30 @@ bitllm --upstream http://localhost:8000/v1 --model ... \
 - Without `--allow` or `--deny` nothing changes: the three rules above apply.
 - The list is read at startup; restart the node to change it.
 
+### Giving away free capacity to verified users (`--verified-only`)
+
+Node ids cost nothing, so a free daily quota per node id does not hold: one person can start
+thousands of nodes. A server started with `--verified-only` serves only nodes whose owner signed in
+with a GitHub account at least 90 days old, and counts `--free-daily` per GitHub account, so new node
+ids get no new quota:
+
+```bash
+bitllm --upstream http://localhost:8000/v1 --model ... --verified-only --free-daily 2000000
+```
+
+- A verified node is served like a member, on any free slot. Every other node, members included, gets
+  `403 not verified: this server serves only nodes signed in with a GitHub account. Run
+  bitllm verify once, then ask again`, and its gateway tries other servers.
+- To get verified, run `bitllm verify`. It opens your browser; sign in with GitHub there and the
+  terminal picks it up. On a machine without a browser, `bitllm verify --no-browser` prints a link
+  to open on any device. It asks GitHub for no permissions. The pass issuer at pass.bitllm.org sees your GitHub id and account
+  age; servers see only an opaque account id, never your GitHub name. Your node sends the pass only
+  to servers that announce `--verified-only`.
+- A pass lasts a day and the running node renews it. One GitHub account can hold passes for 5 node
+  ids a day. `bitllm verify status` shows the pass.
+- An account that abuses free capacity is banned at the issuer, and its passes stop working within a
+  day.
+
 ### Accounts
 
 Credits are earned by nodes. To add up the credits of all your machines, link each node to one

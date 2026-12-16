@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/bitllm-org/bitllm/internal/aci"
+	"github.com/bitllm-org/bitllm/internal/ghpass"
 	"github.com/bitllm-org/bitllm/internal/models"
 	"github.com/bitllm-org/bitllm/internal/netmap"
 	"github.com/bitllm-org/bitllm/internal/node"
@@ -292,6 +293,10 @@ func main() {
 		modelsCmd(os.Args[2:])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "verify" {
+		verifyCmd(os.Args[2:], home)
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "update" {
 		updateCmd(os.Args[2:])
 		return
@@ -350,6 +355,8 @@ func main() {
 	flag.Int64Var(&cfg.NewDaily, "new-daily", 0, "credits an uninvited node first seen here less than a day ago may use per UTC day, in place of --free-daily (0: off)")
 	flag.BoolVar(&cfg.OpenDailyHard, "open-daily-hard", false, "with --open: once --open-daily is spent, refuse uninvited nodes until 00:00 UTC rather than serve them when idle")
 	flag.BoolVar(&cfg.SpareOverQuota, "spare-over-quota", false, "serve a node past its daily quota on spare slots instead of refusing it: it yields to anyone waiting, so the quota only bites when others want the server (not for throttled or probation nodes)")
+	flag.BoolVar(&cfg.VerifiedOnly, "verified-only", false, "serve only nodes signed in with a GitHub account (bitllm verify), like members, and count --free-daily per GitHub account instead of per node, so new node ids buy no extra quota. For servers that give away free capacity")
+	passKey := flag.String("pass-issuer-key", "", "with --verified-only: also accept GitHub passes signed by this base64 ed25519 key, beside the issuers this release trusts")
 	flag.StringVar(&cfg.QuotaNote, "quota-note", "", "a sentence added to quota refusals, e.g. where to get more")
 	teePolicy := flag.String("tee-policy", "", "JSON file of TEE builds to accept beside the ones this release trusts, for sealed (tee/) models served from a TEE no release lists: {\"accept\":[{\"name\",\"mrtd\",\"rtmr1\",\"rtmr2\",\"compose_hash\"}]}. Your prompts are sealed to any build in it, so add one only after reading what it runs")
 	flag.BoolVar(&cfg.TEEPolicy.ReviewedOnly, "tee-reviewed-only", false, "seal tee/ requests only to TEE builds a bitllm release has reviewed (or --tee-policy lists), not to a newer build its operator has published on chain since: safer, but a tee/ model stops working whenever its operator rolls out a build until you update")
@@ -362,6 +369,16 @@ func main() {
 	location := flag.String("location", "", "where to show this node on the bitllm.org map: LAT,LON of any point in your city, e.g. 52.52,13.40. Only a ~156 km cell is announced, never the point. Default: not shown")
 	autoUpdate := flag.Bool("auto-update", true, "check for a newer release after startup, install it, and restart into it when the node is idle; --auto-update=false stays on this version")
 	flag.Parse()
+	if *passKey != "" {
+		k, err := ghpass.ParseKey(*passKey)
+		if err != nil {
+			log.Fatalf("--pass-issuer-key: %v", err)
+		}
+		cfg.PassKeys = append(cfg.PassKeys, k)
+	}
+	if cfg.VerifiedOnly && len(ghpass.IssuerKeys)+len(cfg.PassKeys) == 0 {
+		log.Fatal("--verified-only: this release trusts no pass issuer yet; give one with --pass-issuer-key")
+	}
 	if *showVersion {
 		fmt.Println("bitllm", node.Version)
 		return

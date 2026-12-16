@@ -362,6 +362,19 @@ bitllm --upstream http://localhost:8000/v1 --model ... \
 - 不加 `--allow` 或 `--deny` 一切照旧，按上面三条规则。
 - 名单只在启动时读取；改了要重启节点。
 
+### 免费算力只给验证过的人（--verified-only）
+
+节点 ID 不花钱，所以按节点 ID 给免费额度挡不住滥用：一个人可以开几千个节点。加了 `--verified-only` 的服务方只服务用 GitHub 账号登录过的节点（账号注册满 90 天），`--free-daily` 按 GitHub 账号计算，换新节点 ID 拿不到新额度：
+
+```bash
+bitllm --upstream http://localhost:8000/v1 --model ... --verified-only --free-daily 2000000
+```
+
+- 验证过的节点按会员对待，任何空闲名额都能用。其他节点一律拒绝，包括会员，错误是 `403 not verified: this server serves only nodes signed in with a GitHub account. Run bitllm verify once, then ask again`，对方的网关会去找别的服务方。
+- 要验证，运行 `bitllm verify`。它会打开浏览器，在浏览器里用 GitHub 登录后，终端会自动拿到登录状态。没有浏览器的机器用 `bitllm verify --no-browser`，它会打印一个链接，在任何设备上打开都行。它不向 GitHub 要任何权限。凭证签发服务（pass.bitllm.org）能看到你的 GitHub ID 和注册时间；服务方只看到一个不透明的账号 ID，看不到你的 GitHub 用户名。你的节点只把凭证发给声明了 `--verified-only` 的服务方。
+- 凭证有效期一天，运行中的节点会自动续期。一个 GitHub 账号一天最多给 5 个节点 ID 发凭证。`bitllm verify status` 可以查看凭证。
+- 滥用免费算力的账号会在签发服务那里被封，它的凭证一天内失效。
+
 ### 账户
 
 积分记在节点上。想把自己几台机器的积分合到一个账户下，就把每个节点关联到同一个以太坊地址。只是一个签名（personal_sign）：不发交易、不花 gas、不用 RPC、不上链。Claim 由钱包和节点密钥双方签名，所以没人能认领你的节点；每个节点以最新的 claim 为准。

@@ -68,6 +68,8 @@ type Announce struct {
 	Sealed []string `json:"sealed,omitempty"` // models this node serves only sealed to a TEE (--e2ee-only). It is a claim: a client checks the TEE's attestation itself before it seals anything
 	// Added in v0.8.16:
 	Context map[string]int `json:"ctx,omitempty"` // model -> context length in tokens, as the model server states it
+	// Added in v0.8.19:
+	VerifiedOnly bool `json:"vo,omitempty"` // serves only nodes that show a GitHub pass, so a client sends its pass to this node and no other
 }
 
 // MaxContext is the longest context an announce may state, in tokens.

@@ -100,6 +100,7 @@ const (
 	msgDenied     = "not allowed: this server declines requests from this peer"
 	msgUninvited  = "busy: this server serves uninvited nodes only when it is idle. Ask a member for an invite (bitllm invite), then link this node to your account"
 	msgPoolSpent  = "this server's free capacity for today is used up. Try again after 00:00 UTC"
+	msgUnverified = "not verified: this server serves only nodes signed in with a GitHub account. Run bitllm verify once, then ask again"
 	msgQuotaSpent = "daily free quota on this server used up (its owner set one). Another server may still answer; sharing a model removes the limit, or try again after 00:00 UTC"
 )
 
@@ -141,19 +142,20 @@ func (n *Node) openSlots() int32 {
 // refusals counts why this server said no, for GET /status and GET /queue.
 // It is a small diagnostic, not policy: nothing reads it to decide anything.
 type refusals struct {
-	busy, queue, quota, allow, deny, throttled, probation, overQuota atomic.Int64
+	busy, queue, quota, allow, deny, throttled, probation, overQuota, unverified atomic.Int64
 }
 
 func (r *refusals) snapshot() map[string]int64 {
 	return map[string]int64{
-		"busy":      r.busy.Load(),
-		"queue":     r.queue.Load(),
-		"quota":     r.quota.Load(),
-		"allow":     r.allow.Load(),
-		"deny":      r.deny.Load(),
-		"throttled": r.throttled.Load(),
-		"probation": r.probation.Load(),
-		"overquota": r.overQuota.Load(), // admitted past quota on spare slots, not a refusal
+		"busy":       r.busy.Load(),
+		"queue":      r.queue.Load(),
+		"quota":      r.quota.Load(),
+		"allow":      r.allow.Load(),
+		"deny":       r.deny.Load(),
+		"throttled":  r.throttled.Load(),
+		"probation":  r.probation.Load(),
+		"overquota":  r.overQuota.Load(), // admitted past quota on spare slots, not a refusal
+		"unverified": r.unverified.Load(),
 	}
 }
 
@@ -173,6 +175,13 @@ func (n *Node) admit(remote peer.ID, model string, now time.Time, wait time.Dura
 }
 
 func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, wait time.Duration, amount int64) (status int, msg string, a admission) {
+	return n.admitWithPass(remote, addr, "", model, now, wait, amount)
+}
+
+// admitWithPass is admit for a peer whose GitHub pass checked out as sub ("" =
+// none). On a --verified-only server a pass is required and counts like an
+// invite, and the quota is per GitHub account, so new node ids buy nothing.
+func (n *Node) admitWithPass(remote peer.ID, addr, sub, model string, now time.Time, wait time.Duration, amount int64) (status int, msg string, a admission) {
 	if n.cfg.Deny[remote] {
 		n.refused.deny.Add(1)
 		return 403, msgDenied, a
@@ -194,6 +203,13 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	}
 	if len(n.cfg.Allow) > 0 {
 		member = true // the owner's list replaces the invite rule on this server
+	}
+	if n.cfg.VerifiedOnly {
+		if sub == "" {
+			n.refused.unverified.Add(1)
+			return 403, msgUnverified, a
+		}
+		member = true
 	}
 	// An open server serves uninvited nodes on spare slots, while the shared
 	// pool for all of them lasts. Peer ids are free, so the per-node quota
@@ -254,6 +270,8 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 		// Charged per node as well as to the shared pool, so one id cannot
 		// use the pool more than its own daily share.
 		t.key = "node:" + remote.String()
+	case n.cfg.VerifiedOnly:
+		t.key = "gh:" + sub
 	default:
 		t.key = account
 		if t.key == "" || !member {
