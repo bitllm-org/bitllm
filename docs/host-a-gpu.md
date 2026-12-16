@@ -5,8 +5,9 @@ BitLLM. It runs one process next to vLLM, SGLang, llama.cpp, Ollama or LM
 Studio. Nothing else on the machine changes.
 
 A GPU host is a **serving node**: it shares its model and joins through a seed.
-It does not need to accept inbound connections; peers reach it through a relay
-or hole punching.
+It runs without inbound connections: peers then reach it through a relay or hole
+punching, and **new clients often fail to**. If people should be able to rely on
+this host, do Steps 1 and 2 as well.
 By default it reserves a relay slot on a seed and on one public relay that
 another peer announced. A host that must stay reachable can add
 `--relay-seeds-only`, so its reservations sit only on the seeds (and ask the
@@ -31,11 +32,11 @@ inbound, and you are fine publishing its address.
   stable name. See the naming rules in the README.
 - You can run commands as root (sudo).
 
-## Step 1 (only if this host should be a public relay): can it accept inbound?
+## Step 1: can it accept inbound?
 
-Skip to Step 3 if the host is just a serving node. Run these on the host and
-keep the output. This decides whether it can be a public relay (and therefore
-possibly a seed).
+Run these on the host and keep the output. This decides whether clients can dial
+it directly, and whether it can be a public relay (and therefore possibly a seed).
+Skip to Step 3 for a home machine that shares on a best-effort basis.
 
 ```sh
 curl -4 -s https://ifconfig.me/ip; echo
@@ -57,11 +58,12 @@ reliable command for it from inside.
 
 ## Step 2: open the p2p port
 
-Only needed for a public relay. Port `4001`, both TCP and UDP.
+Port `4001`, both TCP and UDP. An open port is half of it: the node gives out its
+public address only if it is told that address (`--announce`, Step 3).
 
 - **Router port forward:** forward 4001 TCP and UDP to the host's LAN address.
 - **UPnP:** if the router supports it, the node asks for the mapping itself
-  (`--upnp` is on by default). Nothing to do.
+  (`--upnp` is on by default). `--announce` is still needed.
 - **Cloud firewall:** if the provider has one, allow 4001 TCP and UDP there
   too. The host firewall is opened by the install script when `PUBLIC=1`.
 
@@ -95,7 +97,19 @@ An API key for the upstream goes in the same file, as
 `BITLLM_UPSTREAM_KEY=...`, which keeps it out of the process list. The script
 creates this file once with mode 600 and keeps what you put there.
 
-For a host that can accept inbound and should help as a **public relay**:
+For a host that can accept inbound, give out its address, so that new clients dial
+it directly. Open the port first (Step 2), then put this in the same file:
+
+```sh
+BITLLM_EXTRA_OPTS=--announce /ip4/203.0.113.10/tcp/4001 --announce /ip4/203.0.113.10/udp/4001/quic-v1
+```
+
+`reach_warning` in `GET /status` is there while the node gives out only a relay's
+address. The answer that counts is the outside probe:
+https://data.bitllm.org/network.json shows `ok` or `busy` for a model a new client
+could use.
+
+For a host that can accept inbound and should also help as a **public relay**:
 
 ```sh
 sudo PUBLIC=1 ANNOUNCE="/ip4/203.0.113.10/tcp/4001 /ip4/203.0.113.10/udp/4001/quic-v1" \

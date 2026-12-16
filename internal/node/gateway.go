@@ -699,6 +699,9 @@ func (n *Node) status(w http.ResponseWriter, r *http.Request) {
 	if e := n.announceErr.Load(); e != nil && *e != "" {
 		out["announce_error"] = *e
 	}
+	if w := n.ReachWarning(); w != "" {
+		out["reach_warning"] = w
+	}
 	json.NewEncoder(w).Encode(out)
 }
 

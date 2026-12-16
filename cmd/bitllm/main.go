@@ -554,6 +554,12 @@ func main() {
 		} else {
 			log.Printf("sharing every model from %s (refreshed while the node runs)", cfg.Upstream)
 		}
+		// A relay slot takes a few seconds, so look once things have settled.
+		time.AfterFunc(time.Minute, func() {
+			if w := n.ReachWarning(); w != "" {
+				log.Printf("WARNING: %s", w)
+			}
+		})
 	}
 	if cfg.Audit {
 		if len(cfg.Auditors) > 0 && len(auditors) == len(node.DefaultAuditors) && auditors[0] == node.DefaultAuditors[0] {

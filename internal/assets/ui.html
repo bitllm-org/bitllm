@@ -507,6 +507,7 @@ footer .right { margin-left: auto; }
             <pre class="cmd">bitllm --upstream http://localhost:8000/v1</pre>
           </div>
           <p class="note" id="share-err" hidden></p>
+          <p class="note" id="share-reach" hidden></p>
         </section>
         <section class="panel">
           <div class="panel-head"><span class="label">credits</span><span class="head-meta">// earned by this node</span></div>
@@ -638,6 +639,8 @@ async function refresh() {
     $("shared").textContent = st.serving.join("\n");
     $("share-err").hidden = !st.announce_error;
     $("share-err").textContent = st.announce_error ? "Not reaching peers: " + st.announce_error : "";
+    $("share-reach").hidden = !st.reach_warning;
+    $("share-reach").textContent = st.reach_warning ? "Hard to reach: " + st.reach_warning : "";
 
     const myOwner = acct.owner || "";
     const isMine = c => (myOwner && c.owner === myOwner) || c.nodes.some(x => x.node === me);

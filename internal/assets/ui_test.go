@@ -359,6 +359,22 @@ func TestAnnounceErrorAndUpdateNotes(t *testing.T) {
 	}
 }
 
+func TestReachWarningNote(t *testing.T) {
+	var got struct {
+		Text         string
+		Hidden, Gone bool
+	}
+	runUI(t, uiScenario{
+		Status: map[string]any{"reach_warning": "<b>relay only</b>"},
+		JS: `const res = { Text: el("share-reach").textContent, Hidden: el("share-reach").hidden };
+			state.status = { ...state.status, reach_warning: undefined }; await ui.refresh();
+			res.Gone = el("share-reach").hidden; return res;`,
+	}, &got)
+	if got.Hidden || !strings.Contains(got.Text, "<b>relay only</b>") || !got.Gone {
+		t.Errorf("reach warning: %+v", got)
+	}
+}
+
 // The copy under credits says what the table is.
 func TestCreditsCopy(t *testing.T) {
 	for _, old := range []string{"same table on every node", "Every node computes the same table"} {
