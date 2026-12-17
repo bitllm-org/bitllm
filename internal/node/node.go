@@ -100,6 +100,7 @@ type Config struct {
 	Roots            []string               // accounts at the top of the invite tree; none = membership off
 	Open             bool                   // serve uninvited nodes like members (any free slot, quota per node)
 	Allow            map[peer.ID]bool       // if set, serve only these peers (like members), and refuse every other peer
+	PaidPeers        map[peer.ID]bool       // peers that pay for their jobs, e.g. a pool: no free quota, first in the queue
 	Deny             map[peer.ID]bool       // peers refused outright, before any quota or slot is considered
 	Probation        time.Duration          // an uninvited id is on probation (served like a throttled one) at least this long; 0 = off
 	ProbationCredits int64                  // and until it has used this many credits on probation

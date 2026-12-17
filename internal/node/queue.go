@@ -44,12 +44,14 @@ const (
 	maxPerPeerQueue = 8
 )
 
-// Request classes, best first. They mirror the three access rules: a
+// Request classes, best first. A paid peer is one the owner named with
+// --paid-peer. The rest mirror the three access rules: a
 // contributor (a node that served lately) outranks a member, a member
 // outranks an uninvited node on an open server, and an uninvited node on a
 // closed server is served only when nothing else runs.
 const (
-	classContributor = iota
+	classPaid = iota
+	classContributor
 	classMember
 	classOpen
 	classIdle
@@ -60,8 +62,8 @@ const (
 // ageStep, but no better than a contributor. Throttled peers never age up
 // ahead of normal users.
 func ageClass(w *waiter, now time.Time) int {
-	if w.class == classThrottled {
-		return classThrottled
+	if w.class == classThrottled || w.class == classPaid {
+		return w.class
 	}
 	bump := 0
 	if age := now.Sub(w.at); age > 0 {
@@ -182,6 +184,8 @@ func (n *Node) tryTakeLocked(p peer.ID, class int, open, over bool, peerCap int3
 		if !over && n.peerSlots[p] >= peerCap {
 			return false
 		}
+	} else if class == classPaid {
+		// One paid peer is many customers: no share cap.
 	} else if lim := n.perPeerSlots(); open && n.openPerPeerSlots() < lim && n.peerSlots[p] >= n.openPerPeerSlots() && n.otherWaiterLocked(p) {
 		return false
 	} else if n.peerSlots[p] >= lim && n.otherWaiterLocked(p) {
@@ -369,6 +373,9 @@ func (n *Node) fitsLocked(w *waiter) bool {
 			cap = 1
 		}
 		return w.over || n.peerSlots[w.peer] < cap
+	}
+	if w.class == classPaid {
+		return true
 	}
 	lim := n.perPeerSlots()
 	if w.open {
