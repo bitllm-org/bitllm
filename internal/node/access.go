@@ -106,7 +106,7 @@ const (
 // ticket is a taken serving slot and what the job will be charged to.
 type ticket struct {
 	peer      peer.ID
-	key       string    // daily quota key, "" when not counted (contributors, no limit)
+	key       string    // daily quota key, "" when not counted (paid peers, contributors, no limit)
 	limit     int64     // daily limit for key, 0 = none
 	reserved  int64     // credits held against limit until the job ends
 	open      bool      // an uninvited node served because the server is --open
@@ -195,13 +195,15 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	if len(n.cfg.Allow) > 0 {
 		member = true // the owner's list replaces the invite rule on this server
 	}
+	// A peer that pays for its jobs is outside all free limits.
+	paid := n.cfg.PaidPeers[remote]
 	// An open server serves uninvited nodes on spare slots, while the shared
 	// pool for all of them lasts. Peer ids are free, so the per-node quota
 	// alone would not bound it.
-	open := !member && n.cfg.Open && n.quota.Room(openPool, n.cfg.OpenDaily, now) > 0
+	open := !member && !paid && n.cfg.Open && n.quota.Room(openPool, n.cfg.OpenDaily, now) > 0
 	thRule, throttled := n.fileThrottled(remote, addr)
 	probation := false
-	if !throttled && !member && n.cfg.Probation > 0 && n.onProbation(remote, now) {
+	if !throttled && !member && !paid && n.cfg.Probation > 0 && n.onProbation(remote, now) {
 		throttled, probation = true, true
 		thRule = throttleRule{slots: 2, daily: n.cfg.FreeDaily}
 		n.refused.probation.Add(1)
@@ -210,6 +212,8 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	switch {
 	case throttled:
 		class = classThrottled
+	case paid:
+		class = classPaid
 	case contributor:
 		class = classContributor
 	case member:
@@ -219,8 +223,8 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	default:
 		class = classIdle
 	}
-	// What the job is charged to. A contributor is never charged; an
-	// uninvited node on an open server shares one pool; anyone else pays
+	// What the job is charged to. A paid peer and a contributor are
+	// never charged; an uninvited node on an open server shares one pool; anyone else pays
 	// against their account, or its node id when it has none. A throttled
 	// peer is always charged per node against its reduced daily cap.
 	t := ticket{peer: remote, open: open, throttle: class == classThrottled, probation: probation, limit: n.cfg.FreeDaily, poolLimit: n.cfg.OpenDaily, start: now}
@@ -229,7 +233,7 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 		// around a day.
 		t.limit = n.cfg.NewDaily
 	}
-	if !member && n.cfg.OpenDailyHard && !open {
+	if !member && !paid && n.cfg.OpenDailyHard && !open {
 		// The pool is spent: on this server that means no more today, not
 		// "only when idle".
 		n.refused.quota.Add(1)
@@ -249,6 +253,8 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 		if probation {
 			peerQueueCap = 4 // agent clients send several requests at once
 		}
+	case class == classPaid:
+		peerQueueCap = maxQueue // one paid peer is many customers
 	case class == classContributor:
 	case class == classOpen:
 		// Charged per node as well as to the shared pool, so one id cannot
@@ -264,7 +270,7 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	// so parallel jobs cannot both pass the same remaining quota, and a
 	// queued job cannot start on quota another job already took.
 	reserved, ok := n.quota.Take(t.key, amount, t.limit, now)
-	if !ok && !throttled && n.cfg.SpareOverQuota && class != classContributor {
+	if !ok && !throttled && n.cfg.SpareOverQuota && class != classContributor && class != classPaid {
 		// Past its daily quota, but the quota is there so one node cannot
 		// crowd out others, not to leave the server idle: serve it in the
 		// throttled lane, which takes only spare slots and yields to anyone

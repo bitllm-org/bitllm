@@ -305,6 +305,7 @@ func main() {
 		allow            listFlag
 		deny             listFlag
 		relayPriority    listFlag
+		paidPeers        listFlag
 		weights          listFlag
 		auditors         listFlag
 		peerFields       listFlag
@@ -336,6 +337,7 @@ func main() {
 	flag.IntVar(&cfg.MaxTokens, "max-tokens", 32768, "most new tokens a peer may ask for in one request (0: no limit)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Var(&allow, "allow", "peer id to serve (repeatable). With any --allow, this server serves only the listed peers, on any free slot like members, and refuses every other peer with a clear error")
+	flag.Var(&paidPeers, "paid-peer", "peer id that pays you for its jobs, e.g. a pool's node (repeatable). Its requests skip every free limit (--free-daily, --new-daily, --open-daily, --probation) and go first in the queue; with --allow it is allowed too. The node does not check that you are paid")
 	flag.Var(&relayPriority, "relay-priority", "with --public or --dht-server: peer id of a server that always gets a relay reservation here, even when the shared slots are full (repeatable)")
 	flag.BoolVar(&cfg.RelaySeedsOnly, "relay-seeds-only", false, "reserve relay slots on the seeds only, never on relays other peers announce (for a server behind NAT that must stay reachable)")
 	flag.Var(&deny, "deny", "peer id to refuse (repeatable), checked before any slot or quota. Use the node id, not the pseudonym in a receipt: --attribution-log records which node is behind a pseudonym")
@@ -425,6 +427,20 @@ func main() {
 			cfg.Allow[id] = true
 		}
 		log.Printf("serving only %d allowed peer(s)", len(cfg.Allow))
+	}
+	if len(paidPeers) > 0 {
+		cfg.PaidPeers = map[peer.ID]bool{}
+		for _, v := range paidPeers {
+			id, err := peer.Decode(strings.TrimSpace(v))
+			if err != nil {
+				log.Fatalf("--paid-peer %s: not a peer id", v)
+			}
+			cfg.PaidPeers[id] = true
+			if cfg.Allow != nil {
+				cfg.Allow[id] = true
+			}
+		}
+		log.Printf("%d paid peer(s) skip the free limits and go first", len(cfg.PaidPeers))
 	}
 	if len(relayPriority) > 0 {
 		cfg.RelayPriority = map[peer.ID]bool{}
