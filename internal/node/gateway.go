@@ -230,10 +230,13 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	withPeers := r.URL.Query().Get("peers") == "1"
-	peersOf, peerNames := map[string][]string{}, map[string]string{}
+	peersOf, peerNames, peerTerms := map[string][]string{}, map[string]string{}, map[string]protocol.Terms{}
 	for p, a := range n.alive() {
 		if name := a.NodeName(); name != "" {
 			peerNames[p.String()] = name
+		}
+		if t, ok := a.FreeTerms(); ok {
+			peerTerms[p.String()] = t
 		}
 		for _, m := range a.Models {
 			nodes[m]++
@@ -284,6 +287,7 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{"object": "list", "data": data}
 	if withPeers {
 		out["names"] = peerNames // peer id -> the name its operator chose (--name)
+		out["terms"] = peerTerms // peer id -> what it gives for free, as it states
 	}
 	json.NewEncoder(w).Encode(out)
 }

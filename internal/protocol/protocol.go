@@ -72,6 +72,31 @@ type Announce struct {
 	Context map[string]int `json:"ctx,omitempty"` // model -> context length in tokens, as the model server states it
 	// Added in v0.8.19:
 	Name string `json:"name,omitempty"` // what the operator calls the node (--name). Anyone can choose any name: show it, never trust it. Read it through NodeName
+	// Added in v0.8.21:
+	Terms *Terms `json:"terms,omitempty"` // what the server gives for free, as its operator set it. A claim: read it through FreeTerms
+}
+
+// Terms is what a server gives nodes that did not pay, as set by its operator.
+// Credits are what receipts count: one per answer token, a quarter per prompt
+// token. Nothing enforces that a server keeps to what it states.
+type Terms struct {
+	Allow     bool  `json:"allow,omitempty"`     // serves only the nodes on its allow list
+	Open      bool  `json:"open,omitempty"`      // serves any node like a member (--open), not only when idle
+	Daily     int64 `json:"daily,omitempty"`     // credits one node may use per UTC day (--free-daily); 0 = no limit
+	New       int64 `json:"new,omitempty"`       // credits per day for a node first seen here less than a day ago (--new-daily)
+	Probation int64 `json:"probation,omitempty"` // seconds a new node is served on spare slots only (--probation)
+	Spare     bool  `json:"spare,omitempty"`     // past its quota, a node is still served on idle slots (--spare-over-quota)
+}
+
+// FreeTerms returns the terms a node states, with numbers that make no sense
+// dropped, and false when it states none.
+func (a Announce) FreeTerms() (Terms, bool) {
+	if a.Terms == nil {
+		return Terms{}, false
+	}
+	t := *a.Terms
+	t.Daily, t.New, t.Probation = max(t.Daily, 0), max(t.New, 0), max(t.Probation, 0)
+	return t, true
 }
 
 // MaxContext is the longest context an announce may state, in tokens.

@@ -128,3 +128,13 @@ func TestNodeName(t *testing.T) {
 		t.Fatal("a name past MaxNameJSON must be refused")
 	}
 }
+
+func TestFreeTermsDropsNonsense(t *testing.T) {
+	if _, ok := (Announce{}).FreeTerms(); ok {
+		t.Fatal("terms from an announce that states none")
+	}
+	got, ok := Announce{Terms: &Terms{Open: true, Daily: -5, New: -1, Probation: -9}}.FreeTerms()
+	if !ok || got != (Terms{Open: true}) {
+		t.Fatalf("got %+v %v", got, ok)
+	}
+}

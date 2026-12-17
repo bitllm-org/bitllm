@@ -825,6 +825,7 @@ func (n *Node) announceLoop(ctx context.Context) {
 			a.Weights = n.cfg.Weights
 			a.Loc = n.cfg.Location
 			a.Name = n.cfg.Name
+			a.Terms = n.freeTerms()
 			a.Context = n.contexts()
 			omitted = capAnnounce(&a)
 			if n.cfg.E2EEOnly {
@@ -1294,6 +1295,14 @@ func (n *Node) alive() map[peer.ID]protocol.Announce {
 		}
 	}
 	return out
+}
+
+// freeTerms is what this server gives for free, from its flags, for the
+// announce: sites and clients show it next to how the server does.
+func (n *Node) freeTerms() *protocol.Terms {
+	c := n.cfg
+	return &protocol.Terms{Allow: len(c.Allow) > 0, Open: c.Open, Daily: max(c.FreeDaily, 0), New: max(c.NewDaily, 0),
+		Probation: int64(max(c.Probation, 0) / time.Second), Spare: c.SpareOverQuota}
 }
 
 // candidates lists remote peers serving model, best first: a peer in cooldown
