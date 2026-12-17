@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log"
 	"maps"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -197,6 +198,7 @@ type Node struct {
 	upCool       upCooldown     // upstream models at their API's rate limit, held off until it resets
 	audits       *audits        // nil without --audit
 	peerMem      peerMemory     // how peers have done per model, for candidates
+	noExplore    bool           // tests: candidates never puts an unknown peer first
 
 	mu    sync.Mutex
 	peers map[peer.ID]*peerInfo
@@ -1294,23 +1296,11 @@ func (n *Node) alive() map[peer.ID]protocol.Announce {
 	return out
 }
 
-// rttNear is how close two latencies must be to count as equal when ranking.
-const rttNear = 50 * time.Millisecond
-
 // candidates lists remote peers serving model, best first: a peer in cooldown
 // goes behind all others but is still listed, so a sole server gets retried.
 // Peers that rank the same come in random order, so load spreads over them.
 func (n *Node) candidates(model string) []peer.ID {
-	type c struct {
-		id      peer.ID
-		free    int
-		q       int
-		rtt     time.Duration
-		demoted bool // an audit suspect: used only when nobody else can answer
-		cooling bool // failed recently
-		recent  bool // answered recently
-	}
-	var cs []c
+	var cs []cand
 	// Weights are recorded and claimed under the name on the wire.
 	wire := strings.TrimPrefix(model, protocol.SealedPrefix)
 	want := n.manifest()[wire].Weights
@@ -1338,11 +1328,59 @@ func (n *Node) candidates(model string) []peer.ID {
 					rtt = time.Duration(1<<62 - 1)
 				}
 				cooling, recent := n.peerMem.rank(p, model, now)
-				cs = append(cs, c{p, a.Free, a.Q, rtt, demoted, cooling, recent})
+				tps := n.peerMem.speed(p, model, now)
+				cs = append(cs, cand{p, a.Free, a.Q, rtt, demoted, cooling, recent, tps})
 				break
 			}
 		}
 	}
+	rankCands(cs, !n.noExplore && rand.IntN(exploreEvery) == 0)
+	out := make([]peer.ID, len(cs))
+	for i := range cs {
+		out[i] = cs[i].id
+	}
+	return out
+}
+
+// rttNear is how close two latencies must be to count as equal when ranking.
+const rttNear = 50 * time.Millisecond
+
+// speedStep is how much faster a peer must be to rank ahead on speed alone:
+// speeds fall into bands this far apart, and peers in one band share the load.
+const speedStep = 1.5
+
+// exploreEvery: one request in this many goes first to a free peer we know
+// nothing about, so a new server gets measured instead of waiting behind the
+// ones that already answered.
+const exploreEvery = 10
+
+type cand struct {
+	id      peer.ID
+	free    int
+	q       int
+	rtt     time.Duration
+	demoted bool    // an audit suspect: used only when nobody else can answer
+	cooling bool    // failed recently
+	recent  bool    // answered recently
+	tps     float64 // measured speed, tokens per second; 0 = unknown
+}
+
+// band is c's speed band; higher is faster, and -1 is not measured.
+func (c cand) band() int {
+	if c.tps <= 0 {
+		return -1
+	}
+	return int(math.Floor(math.Log(c.tps) / math.Log(speedStep)))
+}
+
+// unknown says whether c is a free, healthy peer we have no record of.
+func (c cand) unknown() bool {
+	return c.free > 0 && !c.cooling && !c.demoted && !c.recent && c.tps <= 0
+}
+
+// rankCands sorts cs best first. With explore set, one unknown peer, if there
+// is one, goes first.
+func rankCands(cs []cand, explore bool) {
 	rand.Shuffle(len(cs), func(i, j int) { cs[i], cs[j] = cs[j], cs[i] })
 	sort.SliceStable(cs, func(i, j int) bool {
 		if cs[i].cooling != cs[j].cooling {
@@ -1354,6 +1392,11 @@ func (n *Node) candidates(model string) []peer.ID {
 		if (cs[i].free > 0) != (cs[j].free > 0) {
 			return cs[i].free > 0
 		}
+		// Measured speed says more than a ping: a peer that streams twice
+		// as fast answers sooner however far away it is.
+		if bi, bj := cs[i].band(), cs[j].band(); bi != bj {
+			return bi > bj
+		}
 		if cs[i].recent != cs[j].recent {
 			return cs[i].recent
 		}
@@ -1364,11 +1407,18 @@ func (n *Node) candidates(model string) []peer.ID {
 		}
 		return cs[i].rtt/rttNear < cs[j].rtt/rttNear
 	})
-	out := make([]peer.ID, len(cs))
-	for i := range cs {
-		out[i] = cs[i].id
+	if !explore {
+		return
 	}
-	return out
+	// The shuffle above makes the first unknown peer a random one.
+	for i := range cs {
+		if cs[i].unknown() {
+			c := cs[i]
+			copy(cs[1:i+1], cs[:i])
+			cs[0] = c
+			return
+		}
+	}
 }
 
 // addRelayPaths records a route to p through the relays we know. autorelay

@@ -983,13 +983,18 @@ func quotaCredits(m *meter, bodyLen int64, promptFloor bool) int64 {
 // answers at once, as before.
 func (n *Node) infer(ctx context.Context, p peer.ID, path string, body []byte, stream bool,
 	w http.ResponseWriter, wait time.Duration) (started bool, err error) {
-	return n.inferSealed(ctx, p, path, body, stream, w, wait, nil)
+	return n.inferSealed(ctx, p, path, body, stream, w, wait, nil, "")
 }
 
+// minSpeedTokens is the shortest streamed answer whose speed is recorded: a
+// few tokens say more about the first byte than about the speed.
+const minSpeedTokens = 32
+
 // inferSealed is infer for a body sealed to the server's TEE: sealed holds its
-// E2EE headers, which the server passes on to its upstream.
+// E2EE headers, which the server passes on to its upstream. When speedKey is
+// set, a whole streamed answer records the server's speed under that model.
 func (n *Node) inferSealed(ctx context.Context, p peer.ID, path string, body []byte, stream bool,
-	w http.ResponseWriter, wait time.Duration, sealed map[string]string) (started bool, err error) {
+	w http.ResponseWriter, wait time.Duration, sealed map[string]string, speedKey string) (started bool, err error) {
 	n.addRelayPaths(p)
 	proto := p2pproto.ID(protocol.InferProto2)
 	req := inferReq{Job: rand.Text(), Path: path, Body: body, Headers: sealed}
@@ -1105,6 +1110,14 @@ func (n *Node) inferSealed(ctx context.Context, p peer.ID, path string, body []b
 	if started && !refused {
 		n.ledger.Received(p, m.credits())
 	}
+	if err == nil && stream && speedKey != "" {
+		if _, c := m.tokens(); c >= minSpeedTokens {
+			if d := time.Since(head.at); d > 0 {
+				// The first token came with the first byte: the rest took d.
+				n.peerMem.measured(p, speedKey, float64(c-1)/d.Seconds(), time.Now())
+			}
+		}
+	}
 	if err == nil {
 		var model struct{ Model string }
 		json.Unmarshal(body, &model)
@@ -1162,12 +1175,14 @@ type firstByte struct {
 	w       http.ResponseWriter
 	stream  bool
 	served  peer.ID
-	flusher func() // set once the head is written
+	flusher func()    // set once the head is written
+	at      time.Time // when the first body byte came
 	werr    error
 }
 
 func (h *firstByte) Write(b []byte) (int, error) {
 	if h.flusher == nil {
+		h.at = time.Now()
 		h.flusher = writeHead(h.w, h.stream, h.served)
 	}
 	n, err := h.w.Write(b)

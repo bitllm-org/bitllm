@@ -272,6 +272,8 @@ OpenAI clients (Cline, Continue, OpenCode, Aider...): base URL `http://127.0.0.1
 Anthropic requests need the serving peer's upstream to support `/v1/messages` (vLLM does).
 The response header `X-Bitllm-Peer` says which peer answered. To test one server, send `X-Bitllm-Ask-Peer: <peer id>`: only that server is asked, and a server that does not serve the model is a 503 rather than another server's answer. `GET /v1/models?peers=1` lists the peer ids that serve each model.
 
+When several peers serve a model, your node asks first one that has a free slot, then the fastest: it times every streamed answer (tokens per second, from the first token on) and prefers peers that stream at least 1.5x faster. Peers of about the same speed share the load. One request in ten goes first to a free peer it has not measured yet, so a new server gets a chance to show its speed.
+
 A model whose name starts with `tee/` runs inside a TEE (`"privacy": "tee-e2ee"` in `/v1/models`).
 Its servers say so in what they announce, and nobody has to take their word for it: before
 anything is sent, your gateway asks the server for the TEE's attestation, checks it itself, and

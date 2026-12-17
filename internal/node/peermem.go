@@ -17,6 +17,12 @@ var (
 const (
 	maxPeerMemory    = 1024          // entries kept, across peers and models
 	answeredRecently = 1 * time.Hour // how long a complete answer counts in a peer's favour
+
+	// speedFresh is how long a measured speed counts. A peer that got faster
+	// since, but ranks too low to be asked, is measured anew once it expires.
+	speedFresh = 6 * time.Hour
+	// speedWeight is how much the newest measurement moves the average.
+	speedWeight = 0.3
 )
 
 type peerModel struct {
@@ -28,6 +34,8 @@ type peerRecord struct {
 	until   time.Time     // in cooldown until then
 	backoff time.Duration // length of the last cooldown
 	okAt    time.Time     // last complete answer
+	tps     float64       // average generation speed, tokens per second; 0 = not measured
+	tpsAt   time.Time     // last speed measurement
 	touched time.Time     // last change, for eviction
 }
 
@@ -72,11 +80,42 @@ func (pm *peerMemory) failed(p peer.ID, model string, now time.Time) {
 	pm.put(k, r, now)
 }
 
-// answered records a complete answer and ends any cooldown.
+// answered records a complete answer and ends any cooldown. The measured
+// speed stays.
 func (pm *peerMemory) answered(p peer.ID, model string, now time.Time) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
-	pm.put(peerModel{p, model}, peerRecord{okAt: now}, now)
+	k := peerModel{p, model}
+	r := pm.m[k]
+	pm.put(k, peerRecord{okAt: now, tps: r.tps, tpsAt: r.tpsAt}, now)
+}
+
+// measured records the speed of one streamed answer, in tokens per second.
+func (pm *peerMemory) measured(p peer.ID, model string, tps float64, now time.Time) {
+	if !(tps > 0) {
+		return
+	}
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	k := peerModel{p, model}
+	r := pm.m[k]
+	if r.tps > 0 && now.Sub(r.tpsAt) < speedFresh {
+		tps = r.tps + speedWeight*(tps-r.tps)
+	}
+	r.tps, r.tpsAt = tps, now
+	pm.put(k, r, now)
+}
+
+// speed is p's average speed for model in tokens per second, or 0 when it has
+// no measurement from the last speedFresh.
+func (pm *peerMemory) speed(p peer.ID, model string, now time.Time) float64 {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	r := pm.m[peerModel{p, model}]
+	if r.tps <= 0 || now.Sub(r.tpsAt) >= speedFresh {
+		return 0
+	}
+	return r.tps
 }
 
 // rank says whether p is in cooldown for model, and whether it answered recently.

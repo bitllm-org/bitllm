@@ -926,6 +926,7 @@ func TestCandidateRanking(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	n := testNode(t, ctx, Config{Audit: true})
+	n.noExplore = true // exploring is checked in TestRankCands
 	add := func(free int) peer.ID {
 		p := randomPeer(t)
 		n.remember(p, protocol.Announce{Version: "test", Models: []string{"m"}, Free: free, Max: 8})

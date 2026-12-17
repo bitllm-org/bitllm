@@ -485,7 +485,7 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					// apply to this request (sealNote).
 					w.Header().Set(teeHeader, teeSummary(v)+sealNote(sess, req.Stream))
 				}
-				started, err := n.inferSealed(r.Context(), p, wire, send, req.Stream, out, wait, sealHdr)
+				started, err := n.inferSealed(r.Context(), p, wire, send, req.Stream, out, wait, sealHdr, offer)
 				if sealed != nil && sealed.err != nil {
 					// The answer did not open, or did not end the way the
 					// TEE ends one (inferSealed ran that last check): it did
