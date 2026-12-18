@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -296,4 +297,175 @@ func TestFailedPath(t *testing.T) {
 	if got := FailedPath(`C:\bitllm\bitllm.exe`); got != `C:\bitllm\bitllm.failed.exe` {
 		t.Errorf("FailedPath(.exe) = %q", got)
 	}
+}
+
+// Each failing step of the two-rename swap leaves at least one binary to start.
+func TestSwapRenamesFailures(t *testing.T) {
+	t.Run("stale prev cannot be removed", func(t *testing.T) {
+		src, dst := swapFiles(t)
+		fs := osFS
+		fs.remove = func(string) error { return errInjected }
+		if err := swapRenames(fs, src, dst); !errors.Is(err, errInjected) {
+			t.Fatalf("swapRenames = %v", err)
+		}
+		wantFile(t, dst, "old")
+		wantFile(t, src, "new")
+		wantFile(t, PrevPath(dst), "stale")
+	})
+	t.Run("dst cannot be moved aside", func(t *testing.T) {
+		src, dst := swapFiles(t)
+		fs := osFS
+		fs.rename = func(oldpath, newpath string) error {
+			if oldpath == dst {
+				return errInjected
+			}
+			return os.Rename(oldpath, newpath)
+		}
+		if err := swapRenames(fs, src, dst); !errors.Is(err, errInjected) {
+			t.Fatalf("swapRenames = %v", err)
+		}
+		wantFile(t, dst, "old")
+		wantFile(t, src, "new")
+	})
+	t.Run("no dst yet", func(t *testing.T) {
+		src, dst := swapFiles(t)
+		if err := os.Remove(dst); err != nil {
+			t.Fatal(err)
+		}
+		if err := swapRenames(osFS, src, dst); err != nil {
+			t.Fatal(err)
+		}
+		wantFile(t, dst, "new")
+		// As in swapAtomic, the earlier previous binary is all there is to
+		// go back to, so it stays.
+		wantFile(t, PrevPath(dst), "stale")
+		wantNoFile(t, src)
+	})
+}
+
+// Each failing step of the two-rename rollback leaves dst as the failed binary.
+func TestSwapBackRenamesFailures(t *testing.T) {
+	t.Run("failed copy cannot be removed", func(t *testing.T) {
+		_, dst := swapFiles(t)
+		fs := osFS
+		fs.remove = func(string) error { return errInjected }
+		if err := swapBackRenames(fs, dst); !errors.Is(err, errInjected) {
+			t.Fatalf("swapBackRenames = %v", err)
+		}
+		wantFile(t, dst, "old")
+		wantFile(t, PrevPath(dst), "stale")
+	})
+	t.Run("dst cannot be moved aside", func(t *testing.T) {
+		_, dst := swapFiles(t)
+		fs := osFS
+		fs.rename = func(oldpath, newpath string) error {
+			if oldpath == dst {
+				return errInjected
+			}
+			return os.Rename(oldpath, newpath)
+		}
+		if err := swapBackRenames(fs, dst); !errors.Is(err, errInjected) {
+			t.Fatalf("swapBackRenames = %v", err)
+		}
+		wantFile(t, dst, "old")
+		wantFile(t, PrevPath(dst), "stale")
+	})
+}
+
+// Every failure in copying the previous binary leaves no partial or temp file.
+func TestCopyDurableErrors(t *testing.T) {
+	t.Run("missing source", func(t *testing.T) {
+		dir := t.TempDir()
+		dst := filepath.Join(dir, "dst")
+		if err := copyDurable(filepath.Join(dir, "missing"), dst); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("copyDurable = %v, want not exist", err)
+		}
+		wantNoFile(t, dst)
+	})
+	t.Run("source is a directory", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "src")
+		if err := os.Mkdir(src, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(dir, "dst")
+		if err := copyDurable(src, dst); err == nil {
+			t.Fatal("copied a directory")
+		}
+		wantNoFile(t, dst)
+		wantNoFile(t, dst+".tmp")
+	})
+	t.Run("temp name is taken by a directory", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "src")
+		if err := os.WriteFile(src, []byte("data"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(dir, "dst")
+		if err := os.Mkdir(dst+".tmp", 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyDurable(src, dst); err == nil {
+			t.Fatal("copied through a directory standing at the temp name")
+		}
+		wantNoFile(t, dst)
+	})
+	t.Run("destination cannot be replaced", func(t *testing.T) {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "src")
+		if err := os.WriteFile(src, []byte("data"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(dir, "dst")
+		if err := os.Mkdir(dst, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dst, "keep"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := copyDurable(src, dst); err == nil {
+			t.Fatal("replaced a non-empty directory")
+		}
+		wantNoFile(t, dst+".tmp")
+		if b, _ := os.ReadFile(filepath.Join(dst, "keep")); string(b) != "x" {
+			t.Error("the directory was changed")
+		}
+	})
+}
+
+// A directory that is gone by the time the swap is made durable is no error:
+// the swap itself has already happened.
+func TestSyncDirToleratesAMissingDirectory(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("syncDir panicked: %v", r)
+		}
+	}()
+	syncDir(filepath.Join(t.TempDir(), "missing"))
+}
+
+// A failed write and a failed sync are both reported.
+func TestWriteSyncedErrors(t *testing.T) {
+	dir := t.TempDir()
+	closed := func(t *testing.T, name string) *os.File {
+		t.Helper()
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	t.Run("write fails", func(t *testing.T) {
+		if err := writeSynced(closed(t, "write"), strings.NewReader("data")); err == nil {
+			t.Error("writeSynced wrote to a closed file")
+		}
+	})
+	t.Run("sync fails", func(t *testing.T) {
+		if err := writeSynced(closed(t, "sync"), strings.NewReader("")); err == nil {
+			t.Error("writeSynced synced a closed file")
+		}
+	})
 }

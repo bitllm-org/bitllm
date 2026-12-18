@@ -906,3 +906,56 @@ func TestReportedVersion(t *testing.T) {
 		t.Errorf("missing file = %v", err)
 	}
 }
+
+// StartCheck wires the real version check and filesystem into a starter: the
+// fourth start of a failed release goes back to a .prev that really runs.
+func TestStartCheck(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the previous binary is a shell script")
+	}
+	const tag = "v0.5.0"
+	dir := t.TempDir()
+	data := filepath.Join(dir, "data")
+	if err := os.Mkdir(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "bitllm")
+	prev := "#!/bin/sh\necho bitllm v0.4.6\n"
+	for path, body := range map[string]string{exe: "new", PrevPath(exe): prev} {
+		if err := os.WriteFile(path, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := writeState(data, state{PendingTag: tag, Attempts: maxStartAttempts}); err != nil {
+		t.Fatal(err)
+	}
+
+	var restarted []string
+	got := StartCheck(data, exe, tag, func(path string) error {
+		restarted = append(restarted, path)
+		return nil
+	})
+
+	if got != tag {
+		t.Errorf("StartCheck returned %q, want %q", got, tag)
+	}
+	wantFile(t, exe, prev)
+	if !slices.Equal(restarted, []string{exe}) {
+		t.Errorf("restarts = %v, want one into %s", restarted, exe)
+	}
+	st, err := readState(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.RolledBackFrom != tag || !slices.Contains(st.Skip, tag) {
+		t.Errorf("state = %+v", st)
+	}
+
+	// A build from source carries on; the next release start reports the rollback once.
+	if got := StartCheck(data, exe, "dev", nil); got != "" {
+		t.Errorf("dev build returned %q", got)
+	}
+	if got := StartCheck(data, exe, "v0.4.6", nil); got != tag {
+		t.Errorf("start after the rollback returned %q, want %q", got, tag)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -856,4 +857,593 @@ func (l *logs) count(sub string) int {
 		}
 	}
 	return n
+}
+
+// A redirect loop ends in an error instead of following it forever.
+func TestLatestTooManyRedirects(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.Redirect(w, req, "/again", http.StatusFound)
+	}))
+	defer srv.Close()
+	c := &Client{Sums: srv.URL + "/latest/download/SHA256SUMS", Asset: srv.URL + "/releases/download/%s/%s", HTTP: srv.Client()}
+	_, err := c.Latest(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "redirects") {
+		t.Errorf("Latest = %v, want a redirect error", err)
+	}
+}
+
+// The checksum file served without a redirect still names its tag in its URL.
+func TestLatestTagFromFinalURL(t *testing.T) {
+	const tag = "v9.9.9"
+	r := newRelease(t, tag, script(tag))
+	c := r.client()
+	c.Sums = r.server.URL + "/releases/download/" + tag + "/SHA256SUMS"
+
+	rel, err := c.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel.Tag != tag {
+		t.Errorf("Tag = %q, want %q", rel.Tag, tag)
+	}
+}
+
+// A checksum file whose URL names no release tag cannot say which release it is.
+func TestLatestNoTagInURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		fmt.Fprint(w, strings.Repeat("a", 64)+"  "+AssetName()+"\n")
+	}))
+	defer srv.Close()
+	c := &Client{Sums: srv.URL + "/SHA256SUMS", Asset: srv.URL + "/releases/download/%s/%s", HTTP: srv.Client()}
+	_, err := c.Latest(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "no version") {
+		t.Errorf("Latest = %v, want no version in the URL", err)
+	}
+}
+
+// A checksum URL that is not a URL is reported, not silently skipped.
+func TestLatestInvalidSumsURL(t *testing.T) {
+	c := &Client{Sums: "http://example.com/\x7f", Asset: DefaultAsset, HTTP: http.DefaultClient}
+	_, err := c.Latest(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "latest release") {
+		t.Errorf("Latest = %v, want the request error", err)
+	}
+}
+
+// The same for Tag, whose URL comes from the Asset pattern.
+func TestTagInvalidAssetURL(t *testing.T) {
+	c := &Client{Sums: DefaultSums, Asset: "http://example.com/\x7f/%s/%s", HTTP: http.DefaultClient}
+	_, err := c.Tag(context.Background(), "v9.9.9")
+	if err == nil || !strings.Contains(err.Error(), "v9.9.9") {
+		t.Errorf("Tag = %v, want the request error", err)
+	}
+}
+
+// A checksum file cut off mid-body is an error, not a short file to parse.
+func TestGetSumsTruncatedBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.Write([]byte("short"))
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer srv.Close()
+	body, _, err := getSums(context.Background(), srv.Client(), srv.URL)
+	if err == nil {
+		t.Fatal("getSums accepted a truncated body")
+	}
+	if len(body) != 0 {
+		t.Errorf("body = %q, want none", body)
+	}
+}
+
+// A signature file cut off mid-body counts as no signature.
+func TestGetSigTruncatedBody(t *testing.T) {
+	if AssetName() == "" {
+		t.Skip("no release asset for this platform")
+	}
+	const tag = "v9.9.9"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/SHA256SUMS"):
+			fmt.Fprint(w, strings.Repeat("a", 64)+"  "+AssetName()+"\n")
+		case strings.HasSuffix(req.URL.Path, "/SHA256SUMS.sig"):
+			w.Header().Set("Content-Length", "100")
+			w.Write([]byte("sig"))
+			w.(http.Flusher).Flush()
+			panic(http.ErrAbortHandler)
+		default:
+			http.NotFound(w, req)
+		}
+	}))
+	defer srv.Close()
+	c := &Client{
+		Sums:  srv.URL + "/releases/download/" + tag + "/SHA256SUMS",
+		Asset: srv.URL + "/releases/download/%s/%s",
+		HTTP:  srv.Client(),
+	}
+
+	rel, err := c.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel.Signature != SigMissing {
+		t.Errorf("Signature = %q, want %q", rel.Signature, SigMissing)
+	}
+}
+
+// A signature URL that cannot even be built counts as no signature too.
+func TestGetSigInvalidURL(t *testing.T) {
+	if AssetName() == "" {
+		t.Skip("no release asset for this platform")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		fmt.Fprint(w, strings.Repeat("a", 64)+"  "+AssetName()+"\n")
+	}))
+	defer srv.Close()
+	c := &Client{
+		Sums:  srv.URL + "/releases/download/v9.9.9/SHA256SUMS",
+		Asset: "http://example.com/\x7f/%s/%s",
+		HTTP:  srv.Client(),
+	}
+
+	rel, err := c.Latest(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel.Signature != SigMissing {
+		t.Errorf("Signature = %q, want %q", rel.Signature, SigMissing)
+	}
+}
+
+func TestParseVersion(t *testing.T) {
+	if v, ok := Parse("v1.2.3"); !ok || v != (Version{1, 2, 3}) {
+		t.Errorf("Parse(v1.2.3) = %v, %v", v, ok)
+	}
+	if _, ok := Parse("v0.0.0"); !ok {
+		t.Error("Parse(v0.0.0) rejected it")
+	}
+	// A component too large for an int is not a version.
+	if _, ok := Parse("v99999999999999999999.0.0"); ok {
+		t.Error("Parse accepted an overflowing component")
+	}
+}
+
+func TestParseSumsRejectsNonHex(t *testing.T) {
+	good := strings.Repeat("A", 64)
+	body := strings.Repeat("z", 64) + "  bitllm-linux-amd64\n" +
+		good + "  bitllm-darwin-arm64 extra\n" +
+		good + "  bitllm-linux-arm64\n"
+	sums := parseSums(body)
+	if got := sums["bitllm-linux-arm64"]; got != strings.ToLower(good) {
+		t.Errorf("linux-arm64 sum = %q, want %q", got, strings.ToLower(good))
+	}
+	if len(sums) != 1 {
+		t.Errorf("parsed %d sums, want 1: %v", len(sums), sums)
+	}
+}
+
+// An HTML error page is no release binary: too small, and nothing is left behind.
+func TestFetchRejectsShortBinary(t *testing.T) {
+	bin := []byte("#!/bin/sh\necho bitllm v9.9.9\n")
+	r := newRelease(t, "v9.9.9", bin)
+	rel := Release{Tag: r.tag, Asset: r.asset, Sha256: fmt.Sprintf("%x", sha256.Sum256(bin)), Signature: SigOK}
+	dir := t.TempDir()
+	if _, err := r.client().Fetch(context.Background(), rel, dir); err == nil || !strings.Contains(err.Error(), "not a release binary") {
+		t.Errorf("Fetch = %v, want a size refusal", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("temp file left behind: %v", entries)
+	}
+}
+
+// A stream longer than any release binary is cut off at the bound.
+func TestFetchRejectsOversizedBinary(t *testing.T) {
+	chunk := bytes.Repeat([]byte("x"), 1<<20)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		for range maxSize/(1<<20) + 2 {
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	c := &Client{Asset: srv.URL + "/%s/%s", HTTP: srv.Client(), RequireSignature: true}
+	rel := Release{Tag: "v9.9.9", Asset: "bin", Sha256: strings.Repeat("0", 64), Signature: SigOK}
+	dir := t.TempDir()
+
+	if _, err := c.Fetch(context.Background(), rel, dir); err == nil || !strings.Contains(err.Error(), "not a release binary") {
+		t.Errorf("Fetch = %v, want a size refusal", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("temp file left behind: %v", entries)
+	}
+}
+
+// An asset URL that answers with an error status is reported with that status.
+func TestFetchStatusError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		http.NotFound(w, req)
+	}))
+	defer srv.Close()
+	c := &Client{Asset: srv.URL + "/%s/%s", HTTP: srv.Client(), RequireSignature: true}
+	rel := Release{Tag: "v9.9.9", Asset: "bitllm-linux-amd64", Sha256: strings.Repeat("0", 64), Signature: SigOK}
+
+	if _, err := c.Fetch(context.Background(), rel, t.TempDir()); err == nil || !strings.Contains(err.Error(), "404") {
+		t.Errorf("Fetch = %v, want the HTTP status", err)
+	}
+}
+
+// A missing download directory is an error before anything is downloaded.
+func TestFetchNeedsADirectory(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		fmt.Fprint(w, "body")
+	}))
+	defer srv.Close()
+	c := &Client{Asset: srv.URL + "/%s/%s", HTTP: srv.Client(), RequireSignature: true}
+	rel := Release{Tag: "v9.9.9", Asset: "bin", Sha256: strings.Repeat("0", 64), Signature: SigOK}
+
+	if _, err := c.Fetch(context.Background(), rel, filepath.Join(t.TempDir(), "missing")); err == nil {
+		t.Fatal("Fetch into a missing directory succeeded")
+	}
+}
+
+// An asset URL that is not a URL is reported.
+func TestFetchInvalidURL(t *testing.T) {
+	c := &Client{Asset: "http://example.com/\x7f/%s/%s", HTTP: http.DefaultClient, RequireSignature: true}
+	rel := Release{Tag: "v9.9.9", Asset: "bin", Signature: SigOK}
+
+	if _, err := c.Fetch(context.Background(), rel, t.TempDir()); err == nil {
+		t.Fatal("Fetch accepted an invalid URL")
+	}
+}
+
+// A download cut off mid-body fails and leaves no partial temp file behind.
+func TestFetchTruncatedBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.Header().Set("Content-Length", fmt.Sprint(minSize+100))
+		w.Write([]byte("partial"))
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer srv.Close()
+	c := &Client{Asset: srv.URL + "/%s/%s", HTTP: srv.Client(), RequireSignature: true}
+	rel := Release{Tag: "v9.9.9", Asset: "bin", Sha256: strings.Repeat("0", 64), Signature: SigOK}
+	dir := t.TempDir()
+
+	if _, err := c.Fetch(context.Background(), rel, dir); err == nil {
+		t.Fatal("Fetch accepted a truncated body")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Errorf("temp file left behind: %v", entries)
+	}
+}
+
+// runsAs needs a file that runs here and names the release it was fetched for.
+func TestRunsAsFailures(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test binary is a shell script")
+	}
+	dir := t.TempDir()
+	if err := runsAs(context.Background(), filepath.Join(dir, "missing"), "v1.0.0"); err == nil {
+		t.Error("runsAs accepted a binary that does not exist")
+	}
+	bad := filepath.Join(dir, "bad")
+	if err := os.WriteFile(bad, []byte("#!/bin/sh\necho bitllm v0.1.0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := runsAs(context.Background(), bad, "v1.0.0"); err == nil || !strings.Contains(err.Error(), `want "bitllm v1.0.0"`) {
+		t.Errorf("runsAs = %v, want the version mismatch", err)
+	}
+	noexec := filepath.Join(dir, "noexec")
+	if err := os.WriteFile(noexec, []byte("#!/bin/sh\necho bitllm v1.0.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := runsAs(context.Background(), noexec, "v1.0.0"); err == nil {
+		t.Error("runsAs accepted a file that is not executable")
+	}
+}
+
+func TestRunnerTimingDefaults(t *testing.T) {
+	zero := &Runner{}
+	for _, tc := range []struct {
+		name string
+		got  time.Duration
+		want time.Duration
+	}{
+		{"after", zero.after(), 30 * time.Second},
+		{"every", zero.every(), 6 * time.Hour},
+		{"poll", zero.poll(), 5 * time.Second},
+		{"cacheFor", zero.cacheFor(), 10 * time.Minute},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s default = %v, want %v", tc.name, tc.got, tc.want)
+		}
+	}
+	set := &Runner{After: time.Second, Every: 2 * time.Second, Poll: 3 * time.Second, CacheFor: 4 * time.Second}
+	if set.after() != time.Second || set.every() != 2*time.Second || set.poll() != 3*time.Second || set.cacheFor() != 4*time.Second {
+		t.Errorf("configured durations not used: %v %v %v %v", set.after(), set.every(), set.poll(), set.cacheFor())
+	}
+}
+
+func TestJitter(t *testing.T) {
+	if got := jitter(0); got != 0 {
+		t.Errorf("jitter(0) = %v, want 0", got)
+	}
+	if got := jitter(-5 * time.Second); got != -5*time.Second {
+		t.Errorf("jitter(-5s) = %v, want -5s", got)
+	}
+	const d = time.Hour
+	spread := d / 10
+	for range 100 {
+		if got := jitter(d); got < d-spread || got > d+spread {
+			t.Fatalf("jitter(%v) = %v, outside [%v, %v]", d, got, d-spread, d+spread)
+		}
+	}
+}
+
+// Run builds the release client when it is given none, and keeps one it was given.
+func TestRunNeedsAClient(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	run := &Runner{Current: "dev", After: time.Hour}
+	run.Run(ctx)
+	if run.Client == nil {
+		t.Fatal("Run left Client nil")
+	}
+	c := run.Client
+	if c.Sums != DefaultSums || c.Asset != DefaultAsset || c.HTTP == nil || c.RequireSignature != requireSignature {
+		t.Errorf("Run built Client %+v, want the release client", c)
+	}
+
+	custom := &Client{Sums: "custom"}
+	given := &Runner{Current: "dev", After: time.Hour, Client: custom}
+	given.Run(ctx)
+	if given.Client != custom {
+		t.Error("Run replaced a Client it was given")
+	}
+}
+
+// With no Logf the standard logger is used.
+func TestLogfDefaultsToTheStandardLogger(t *testing.T) {
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(old) })
+
+	(&Runner{}).logf("update: test %s", "line")
+
+	if !strings.Contains(buf.String(), "update: test line") {
+		t.Errorf("log output = %q, want the message", buf.String())
+	}
+}
+
+// A failed check does not download or restart anything when nothing is applied.
+func TestRunnerCheckFailureWithNothingApplied(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test binary is a shell script")
+	}
+	r := newRelease(t, "v9.9.9", script("v9.9.9"))
+	dir := t.TempDir()
+	target := filepath.Join(dir, "bitllm")
+	os.WriteFile(target, []byte("old"), 0o755)
+	run := runnerFor(t, r, dir, target)
+	st := appliedState(r)
+	st.Checked = time.Now().Add(-time.Hour)
+	st.Applied = ""
+	run.saveState(st)
+	run.Restart = func(string) error {
+		t.Error("restarted though the check failed and nothing was applied")
+		return nil
+	}
+	logs := captureLogs(run)
+	r.server.Close()
+
+	run.once(context.Background())
+
+	wantFile(t, target, "old")
+	if got := run.Status(); got["pending_restart"] != nil || got["applied"] != nil || got["latest"] != "v9.9.9" {
+		t.Errorf("status = %v", got)
+	}
+	if got := run.loadState(); got.Applied != "" || got.Latest != "v9.9.9" {
+		t.Errorf("state = %+v", got)
+	}
+	if n := logs.count("latest release"); n == 0 {
+		t.Errorf("the check failure was not logged: %v", logs.all())
+	}
+}
+
+// A binary that is not the applied release is fetched again; if the check that
+// would have said what the latest release is failed along the way, the node
+// stops there with the applied mark cleared.
+func TestRunnerAppliedBinaryWrongWithCheckFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test binary is a shell script")
+	}
+	r := newRelease(t, "v9.9.9", script("v9.9.9"))
+	dir := t.TempDir()
+	target := filepath.Join(dir, "bitllm")
+	own := script("v0.3.0")
+	os.WriteFile(target, own, 0o755)
+	run := runnerFor(t, r, dir, target)
+	st := appliedState(r)
+	st.Checked = time.Now().Add(-time.Hour)
+	run.saveState(st)
+	run.Restart = func(string) error {
+		t.Error("restarted into an old binary")
+		return nil
+	}
+	logs := captureLogs(run)
+	r.server.Close()
+
+	run.once(context.Background())
+
+	if got := run.loadState().Applied; got != "" {
+		t.Errorf("state applied = %q, want it cleared", got)
+	}
+	if st := run.Status(); st["applied"] != nil || st["pending_restart"] != nil {
+		t.Errorf("status = %v, want nothing applied", st)
+	}
+	if n := logs.count("installing it again"); n != 1 {
+		t.Errorf("logged the reinstall %d times, want once: %v", n, logs.all())
+	}
+	wantFile(t, target, string(own))
+}
+
+// While the node is stopping, a hand-replaced binary is not fetched again: the
+// applied mark stays for the next start.
+func TestRunnerAppliedBinaryWrongWhenStopping(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test binary is a shell script")
+	}
+	r := newRelease(t, "v9.9.9", script("v9.9.9"))
+	dir := t.TempDir()
+	target := filepath.Join(dir, "bitllm")
+	os.WriteFile(target, script("v0.3.0"), 0o755)
+	run := runnerFor(t, r, dir, target)
+	run.saveState(appliedState(r)) // recently checked, so no network
+	run.Restart = func(string) error {
+		t.Error("restarted while stopping")
+		return nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	run.once(ctx)
+
+	if got := run.loadState().Applied; got != "v9.9.9" {
+		t.Errorf("state applied = %q, want v9.9.9", got)
+	}
+	if got := run.Status()["applied"]; got != "v9.9.9" {
+		t.Errorf("status applied = %v, want v9.9.9", got)
+	}
+	if r.assetHits.Load() != 0 {
+		t.Errorf("downloaded %d times, want none", r.assetHits.Load())
+	}
+}
+
+// A swap that fails leaves the running binary, the state and the directory as
+// they were, with the downloaded file cleaned up.
+func TestRunnerSwapFailureLeavesTheBinaryAlone(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test binary is a shell script")
+	}
+	r := newRelease(t, "v9.9.9", script("v9.9.9"))
+	dir := t.TempDir()
+	target := filepath.Join(dir, "bitllm")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run := runnerFor(t, r, dir, target)
+	run.Restart = func(string) error {
+		t.Error("restarted after a failed swap")
+		return nil
+	}
+	logs := captureLogs(run)
+
+	run.once(context.Background())
+
+	if n := logs.count("cannot replace"); n != 1 {
+		t.Errorf("logged the failed swap %d times, want once: %v", n, logs.all())
+	}
+	if fi, err := os.Stat(target); err != nil || !fi.IsDir() {
+		t.Errorf("the target changed: %v", err)
+	}
+	if got := run.loadState().Applied; got != "" {
+		t.Errorf("state applied = %q, want none", got)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".bitllm-update-") {
+			t.Errorf("downloaded temp file left behind: %s", e.Name())
+		}
+	}
+}
+
+// A build from source never marks itself healthy in the state.
+func TestMarkHealthyIgnoresBuildsFromSource(t *testing.T) {
+	dir := t.TempDir()
+	before := state{Healthy: "v0.5.0", Attempts: 2, PendingTag: "v0.5.1"}
+	if err := writeState(dir, before); err != nil {
+		t.Fatal(err)
+	}
+	run := &Runner{Current: "dev", DataDir: dir, Logf: t.Logf}
+
+	run.markHealthy()
+
+	got := run.loadState()
+	if got.Healthy != before.Healthy || got.Attempts != before.Attempts || got.PendingTag != before.PendingTag {
+		t.Errorf("state changed to %+v, want %+v", got, before)
+	}
+}
+
+// With no data directory there is nothing to load or save, and no error to log.
+func TestStateWithoutADataDir(t *testing.T) {
+	run := &Runner{}
+	logs := captureLogs(run)
+	run.saveState(state{Latest: "v9.9.9"})
+	got := run.loadState()
+	if !got.Checked.IsZero() || got.Latest != "" || got.Applied != "" || len(got.Skip) != 0 || got.Attempts != 0 {
+		t.Errorf("loadState = %+v, want empty", got)
+	}
+	if len(logs.all()) != 0 {
+		t.Errorf("logged with no data dir: %v", logs.all())
+	}
+}
+
+// A state that cannot be written is logged, not fatal.
+func TestSaveStateLogsFailure(t *testing.T) {
+	run := &Runner{DataDir: filepath.Join(t.TempDir(), "missing")}
+	logs := captureLogs(run)
+
+	run.saveState(state{Latest: "v9.9.9"})
+
+	if n := logs.count("cannot save the update state"); n != 1 {
+		t.Errorf("logged %d times, want once: %v", n, logs.all())
+	}
+}
+
+// The state is saved even when the copy of the skip list cannot be removed.
+func TestWriteStateSkipCopyRemovalFailure(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(skipPath(dir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skipPath(dir), "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeState(dir, state{Latest: "v9.9.9"}); err == nil {
+		t.Fatal("writeState succeeded though the skip copy could not be removed")
+	}
+	b, err := os.ReadFile(statePath(dir))
+	if err != nil || !strings.Contains(string(b), `"latest":"v9.9.9"`) {
+		t.Errorf("state file = %q, %v; want it written", b, err)
+	}
+}
+
+// A rename that cannot replace its target removes the temp file it wrote.
+func TestWriteAtomicRenameFailure(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "target")
+	if err := os.Mkdir(dst, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dst, "keep"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := writeAtomic(dst, []byte("new")); err == nil {
+		t.Fatal("writeAtomic replaced a non-empty directory")
+	}
+	if _, err := os.Stat(dst + ".tmp"); !os.IsNotExist(err) {
+		t.Errorf("temp file left behind: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dst, "keep")); string(b) != "x" {
+		t.Error("the directory was changed")
+	}
 }
