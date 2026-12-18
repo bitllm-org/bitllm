@@ -41,7 +41,9 @@ vLLM、SGLang、llama.cpp、Ollama、LM Studio 或 MLX 服务，你的模型也�
 用 AI agent 帮你装？把这段话粘贴给 Claude Code、Codex、Cursor 或任何编程 agent：
 
 ```text
-Set up BitLLM on this computer by following https://bitllm.org/llms.txt. Ask me first whether I want to use models from the network, share my own model server, or both.
+Set up BitLLM on this computer by following https://bitllm.org/llms.txt.
+Ask me first whether I want to use models from the network,
+share my own model server, or both.
 ```
 
 或者自己装。脚本会选对你机器的版本、校验 checksum、装到 `~/.local/bin`（不用 sudo，不用端口转发，

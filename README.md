@@ -43,7 +43,9 @@ Beta, MIT licensed, and live now: see what is online at [bitllm.org](https://bit
 Using an AI agent? Paste this into Claude Code, Codex, Cursor or any coding agent:
 
 ```text
-Set up BitLLM on this computer by following https://bitllm.org/llms.txt. Ask me first whether I want to use models from the network, share my own model server, or both.
+Set up BitLLM on this computer by following https://bitllm.org/llms.txt.
+Ask me first whether I want to use models from the network,
+share my own model server, or both.
 ```
 
 Or install it yourself. The script picks the build for your machine, checks its checksum and
