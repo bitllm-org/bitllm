@@ -119,15 +119,21 @@ type Config struct {
 	Manifest         map[string]models.Info // what each model name means; nil = models.Manifest
 	UpstreamTimeout  time.Duration          // longest our server may take to send response headers; 0 = 10m
 	PeerFields       []string               // request fields a peer may send beyond the standard ones (--peer-field)
-	Weights          map[string]string      // public name -> bitllm hash-model of the files our server loads (announced, not proven)
-	Audit            bool                   // spot-check the peers that answer us (audit.go)
-	AuditEvery       int                    // real requests to a peer between its spot checks
-	Auditors         []peer.ID              // auditors tried first
-	AuditServe       bool                   // announce the models our server can score, so others may use us as an auditor
-	Location         string                 // coarse geohash cell for the node map (network.go); empty = not shown
-	Name             string                 // what the operator calls this node, announced to everyone (--name); empty = none
-	UpdateStatus     func() map[string]any  // what the updater reports, for GET /status; nil = no updater
-	PeerFallback     bool                   // while our own server is down, send requests for its models to peers
+	// CacheSalt partitions the upstream's prefix cache by peer (--cache-salt):
+	// each peer's requests carry a vLLM cache_salt only that peer's requests
+	// share, so no peer can time another's prompts against the cache. A paid
+	// peer (a pool) may send its own cache_salt per buyer, which is mixed in.
+	// Off by default: only vLLM takes the field.
+	CacheSalt    bool
+	Weights      map[string]string     // public name -> bitllm hash-model of the files our server loads (announced, not proven)
+	Audit        bool                  // spot-check the peers that answer us (audit.go)
+	AuditEvery   int                   // real requests to a peer between its spot checks
+	Auditors     []peer.ID             // auditors tried first
+	AuditServe   bool                  // announce the models our server can score, so others may use us as an auditor
+	Location     string                // coarse geohash cell for the node map (network.go); empty = not shown
+	Name         string                // what the operator calls this node, announced to everyone (--name); empty = none
+	UpdateStatus func() map[string]any // what the updater reports, for GET /status; nil = no updater
+	PeerFallback bool                  // while our own server is down, send requests for its models to peers
 }
 
 // peerInfo is one peer's latest announce and when we heard it. The announce
@@ -142,6 +148,7 @@ type peerInfo struct {
 // Node is a running node. Call New, then Gateway for the local API.
 type Node struct {
 	cfg          Config
+	saltKey      [32]byte // random per process, keys the cache_salt of each peer (Config.CacheSalt)
 	aciMu        sync.Mutex
 	aciLast      time.Time                 // next attestation fetch a peer may start (handleACI)
 	teeKeys      map[peer.ID]teeKey        // the TEE behind each sealed server, as last checked (gateway)
@@ -366,6 +373,9 @@ func New(ctx context.Context, cfg Config) (*Node, error) {
 		// Quotas and invites are decided by those who serve, and others sync
 		// from a public node. A node that only uses the network needs neither.
 		allReceipts: cfg.Upstream != "" || public,
+	}
+	if _, err := crand.Read(n.saltKey[:]); err != nil {
+		return nil, err
 	}
 	// A caller that supplied a map (--model, or a test) pinned it. Only a
 	// node that discovered its models keeps re-reading them from upstream.

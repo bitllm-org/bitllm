@@ -334,6 +334,7 @@ func main() {
 	flag.BoolVar(&cfg.UPnP, "upnp", true, "ask the router (UPnP/NAT-PMP) to forward the p2p port so peers can reach us directly")
 	flag.DurationVar(&cfg.UpstreamTimeout, "upstream-timeout", 10*time.Minute, "longest your server may take to send response headers; a non-streaming answer sends them only after generating")
 	flag.Var(&peerFields, "peer-field", "request field peers may send to your server beyond the standard ones (repeatable)")
+	cacheSalt := flag.Bool("cache-salt", false, "give each peer its own vLLM prefix cache (cache_salt), so no peer can time another's prompts against it; vLLM upstreams only")
 	flag.IntVar(&cfg.MaxTokens, "max-tokens", 32768, "most new tokens a peer may ask for in one request (0: no limit)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Var(&allow, "allow", "peer id to serve (repeatable). With any --allow, this server serves only the listed peers, on any free slot like members, and refuses every other peer with a clear error")
@@ -406,6 +407,7 @@ func main() {
 	cfg.Upstream = strings.TrimRight(cfg.Upstream, "/")
 	cfg.GatewayKey = strings.TrimSpace(cfg.GatewayKey)
 	cfg.PeerFields = peerFields
+	cfg.CacheSalt = *cacheSalt
 	cfg.Bootstrap = boot
 	cfg.Roots = DefaultRoots
 	if len(roots) > 0 {
