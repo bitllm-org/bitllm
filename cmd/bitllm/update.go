@@ -89,6 +89,7 @@ func runUpdate(ctx context.Context, c *update.Client, o updateOptions, w io.Writ
 	var rel update.Release
 	var err error
 	if o.tag != "" {
+		c.AllowPrerelease = true // a named release is installed on purpose, e.g. to test it
 		rel, err = c.Tag(ctx, o.tag)
 	} else {
 		rel, err = c.Latest(ctx)

@@ -92,6 +92,7 @@ func sign(args []string, stdout io.Writer) error {
 	key := fs.String("key", "", "private key file")
 	tag := fs.String("tag", "", "release tag, vX.Y.Z")
 	sums := fs.String("sums", "", "path of SHA256SUMS")
+	pre := fs.Bool("pre", false, "sign for testing only (prerelease): bitllm update --tag installs it, auto-update never does; sign again without --pre to promote")
 	if err := parse(fs, args, key, tag, sums); err != nil {
 		return err
 	}
@@ -106,7 +107,11 @@ func sign(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(stdout, encode(ed25519.Sign(priv, update.Message(*tag, body))))
+	msg := update.Message(*tag, body)
+	if *pre {
+		msg = update.PreMessage(*tag, body)
+	}
+	fmt.Fprintln(stdout, encode(ed25519.Sign(priv, msg)))
 	return nil
 }
 
@@ -117,6 +122,7 @@ func verify(args []string, stdout io.Writer) error {
 	tag := fs.String("tag", "", "release tag, vX.Y.Z")
 	sums := fs.String("sums", "", "path of SHA256SUMS")
 	sig := fs.String("sig", "", "path of SHA256SUMS.sig")
+	pre := fs.Bool("pre", false, "check a prerelease (testing) signature instead of a release one")
 	if err := parse(fs, args, tag, sums, sig); err != nil {
 		return err
 	}
@@ -131,10 +137,14 @@ func verify(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := update.Verify(*tag, body, lines); err != nil {
+	check, kind := update.Verify, "release"
+	if *pre {
+		check, kind = update.VerifyPre, "prerelease (testing only)"
+	}
+	if err := check(*tag, body, lines); err != nil {
 		return err
 	}
-	fmt.Fprintf(stdout, "ok: %s is signed by a trusted key\n", *tag)
+	fmt.Fprintf(stdout, "ok: %s is signed by a trusted key as a %s\n", *tag, kind)
 	return nil
 }
 

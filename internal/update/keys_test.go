@@ -205,6 +205,60 @@ func failingSignatures(tag string, a, b signer) []struct {
 		}}, SigBad},
 		{"not a signature", []string{a.pub}, releaseOpts{sig: func([]byte) []byte { return []byte("<html>\n") }}, SigBad},
 		{"no keys", nil, signed(a, tag), SigNoKeys},
+		// signed for testing only: auto-update must never take it
+		{"prerelease only", []string{a.pub}, preSigned(a, tag), SigPre},
+	}
+}
+
+// preLine signs tag and sums for testing only, as scripts/sign --pre does.
+func (s signer) preLine(tag string, sums []byte) []byte {
+	return []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(s.priv, PreMessage(tag, sums))) + "\n")
+}
+
+func preSigned(a signer, tag string) releaseOpts {
+	return releaseOpts{sig: func(sums []byte) []byte { return a.preLine(tag, sums) }}
+}
+
+// The two kinds of signature never stand in for each other.
+func TestPrereleaseSignatureIsNotARelease(t *testing.T) {
+	a := newSigner(t)
+	trust(t, a.pub)
+	sums := []byte("abc  bitllm-linux-amd64\n")
+	if Verify("v1.2.3", sums, a.preLine("v1.2.3", sums)) == nil {
+		t.Error("a testing signature verified as a release")
+	}
+	if VerifyPre("v1.2.3", sums, a.preLine("v1.2.3", sums)) != nil {
+		t.Error("a testing signature did not verify as one")
+	}
+	if VerifyPre("v1.2.3", sums, a.line("v1.2.3", sums)) == nil {
+		t.Error("a release signature verified as a testing one")
+	}
+}
+
+// A release signed for testing is installed by hand (update --tag sets
+// AllowPrerelease), and a promoted one, signed both ways, is a release.
+func TestTagPrerelease(t *testing.T) {
+	const tag = "v9.9.9"
+	a := newSigner(t)
+	trust(t, a.pub)
+	r := serveRelease(t, tag, script(tag), preSigned(a, tag))
+	c := r.client()
+	rel, err := c.Tag(context.Background(), tag)
+	if err != nil || rel.Signature != SigPre {
+		t.Fatalf("Tag = %+v, %v", rel, err)
+	}
+	if c.Refusal(tag, rel.Signature) == nil {
+		t.Error("a testing signature passed without AllowPrerelease")
+	}
+	c.AllowPrerelease = true
+	if err := c.Refusal(tag, rel.Signature); err != nil {
+		t.Errorf("by hand: %v", err)
+	}
+	both := serveRelease(t, tag, script(tag), releaseOpts{sig: func(sums []byte) []byte {
+		return append(a.preLine(tag, sums), a.line(tag, sums)...)
+	}})
+	if rel, err := both.client().Tag(context.Background(), tag); err != nil || rel.Signature != SigOK {
+		t.Errorf("promoted: %+v, %v", rel, err)
 	}
 }
 

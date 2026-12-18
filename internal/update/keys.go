@@ -28,6 +28,10 @@ const (
 	SigMissing = "missing" // no SHA256SUMS.sig could be read
 	SigBad     = "bad"     // no line verifies under any trusted key
 	SigNoKeys  = "no-keys" // this build has nothing to check against
+	// SigPre: signed for testing only. `bitllm update --tag` installs it on
+	// purpose; auto-update never does, so a release signed for testing and
+	// then backed out cannot reach the network by being marked latest.
+	SigPre = "prerelease"
 )
 
 // Why Verify did not accept a release.
@@ -45,6 +49,14 @@ const maxSigSize = 64 << 10
 // to the tag it was published under.
 func Message(tag string, sums []byte) []byte {
 	return append([]byte("bitllm release v1\n"+tag+"\n"), sums...)
+}
+
+// PreMessage is what a prerelease (testing) signature covers. Its prefix
+// differs from Message's, so no signature made for testing ever verifies as
+// a release: admins sign with it before testing, and with Message only when
+// they promote.
+func PreMessage(tag string, sums []byte) []byte {
+	return append([]byte("bitllm prerelease v1\n"+tag+"\n"), sums...)
 }
 
 // ParseKey reads one TrustedKeys entry: the standard base64 of a 32-byte
@@ -70,6 +82,15 @@ func ParseKey(s string) (ed25519.PublicKey, error) {
 // running node must not fail over it, and check-keys stops such a build from
 // being released.
 func Verify(tag string, sums, sig []byte) error {
+	return verifyMsg(Message(tag, sums), sig)
+}
+
+// VerifyPre is Verify for a prerelease (testing) signature.
+func VerifyPre(tag string, sums, sig []byte) error {
+	return verifyMsg(PreMessage(tag, sums), sig)
+}
+
+func verifyMsg(msg, sig []byte) error {
 	var keys []ed25519.PublicKey
 	for _, s := range TrustedKeys {
 		if k, err := ParseKey(s); err == nil {
@@ -82,7 +103,6 @@ func Verify(tag string, sums, sig []byte) error {
 	if len(sig) > maxSigSize {
 		sig = sig[:maxSigSize]
 	}
-	msg := Message(tag, sums)
 	lines := 0
 	for line := range bytes.SplitSeq(sig, []byte("\n")) {
 		line = bytes.TrimSpace(line)
@@ -129,6 +149,8 @@ func sigProblem(sig string) string {
 		return "its signature does not verify"
 	case SigNoKeys:
 		return "this build has no release keys to check it with"
+	case SigPre:
+		return "it is signed for testing only; install it by hand with bitllm update --tag"
 	}
 	return "its signature has not been checked"
 }

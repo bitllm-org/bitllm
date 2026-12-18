@@ -64,6 +64,9 @@ type Client struct {
 	// SigOK. New sets it from requireSignature, so every build enforces it. Off,
 	// as only a Client built by hand can be, the result is just reported.
 	RequireSignature bool
+	// AllowPrerelease lets Refusal pass a release signed for testing only.
+	// Only `bitllm update --tag` sets it; the auto-update runner never does.
+	AllowPrerelease bool
 }
 
 // New is the client for the public release page. There is no overall
@@ -171,7 +174,11 @@ func (c *Client) release(ctx context.Context, tag string, sums []byte) (Release,
 	if !ok {
 		return Release{}, fmt.Errorf("release %s has no checksum for %s", tag, asset)
 	}
-	sig := sigResult(Verify(tag, sums, c.getSig(ctx, tag)))
+	raw := c.getSig(ctx, tag)
+	sig := sigResult(Verify(tag, sums, raw))
+	if sig != SigOK && VerifyPre(tag, sums, raw) == nil {
+		sig = SigPre
+	}
 	return Release{Tag: tag, Asset: asset, Sha256: sum, Signature: sig}, nil
 }
 
@@ -201,7 +208,7 @@ func (c *Client) getSig(ctx context.Context, tag string) []byte {
 // Refusal is why a release with this signature result may not be installed;
 // nil when it may.
 func (c *Client) Refusal(tag, sig string) error {
-	if !c.RequireSignature || sig == SigOK {
+	if !c.RequireSignature || sig == SigOK || (sig == SigPre && c.AllowPrerelease) {
 		return nil
 	}
 	return fmt.Errorf("not installing %s: %s", tag, sigProblem(sig))
