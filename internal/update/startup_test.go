@@ -88,7 +88,7 @@ type oldState struct {
 
 // oldInstalled is the state one of those releases leaves after installing tag.
 func oldInstalled(tag string) state {
-	return state{Checked: time.Now(), Latest: tag, Asset: "bitllm-linux-amd64", Sha256: strings.Repeat("a", 64), Applied: tag}
+	return state{Checked: time.Now(), Latest: tag, Asset: AssetName(), Sha256: strings.Repeat("a", 64), Applied: tag}
 }
 
 // oldBinaryChecks does to the state file what one of those releases does when
@@ -957,5 +957,25 @@ func TestStartCheck(t *testing.T) {
 	}
 	if got := StartCheck(data, exe, "v0.4.6", nil); got != tag {
 		t.Errorf("start after the rollback returned %q, want %q", got, tag)
+	}
+}
+
+// A state file that names another asset (it goes into the download URL) is
+// not trusted: nothing is downloaded and the binary stays.
+func TestStateAssetMustMatchPlatform(t *testing.T) {
+	r := newRelease(t, "v9.9.9", script("v9.9.9"))
+	dir := t.TempDir()
+	target := filepath.Join(dir, "bitllm")
+	os.WriteFile(target, []byte("old"), 0o755)
+	run := runnerFor(t, r, dir, target)
+	run.saveState(state{Latest: "v9.9.9", Signature: SigOK, Checked: time.Now(), Asset: "../../evil/bitllm", Sha256: strings.Repeat("a", 64)})
+	logs := captureLogs(run)
+	run.once(context.Background())
+	wantFile(t, target, "old")
+	if r.assetHits.Load() != 0 {
+		t.Errorf("downloaded %d times", r.assetHits.Load())
+	}
+	if logs.count("not installing") != 1 {
+		t.Errorf("no log line for the bad asset")
 	}
 }

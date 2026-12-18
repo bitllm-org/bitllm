@@ -140,7 +140,8 @@ func TestTemplateKwargs(t *testing.T) {
 	n := servedBy(t, up, Config{})
 	h := rawPeer(t, n, nil, "")
 	hdr := askPeer(t, h, n, "/chat/completions", `{"model":"ds","messages":[],"chat_template_kwargs":
-		{"thinking":false,"budget":3,"mode":"fast","tools":[1],"nested":{"a":1},"none":null,"long":"`+strings.Repeat("x", 500)+`"}}`)
+		{"thinking":false,"budget":3,"mode":"fast","tools":[1],"nested":{"a":1},"none":null,"long":"`+strings.Repeat("x", 500)+`",
+		"chat_template":"{{1}}","Chat_Template":"{{2}}","tokenize":true}}`)
 	if hdr.Status != 200 {
 		t.Fatalf("%+v", hdr)
 	}
