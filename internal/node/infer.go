@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -384,6 +385,18 @@ func (n *Node) callUpstream(ctx context.Context, path string, raw []byte) (*http
 	return n.sendUpstream(ctx, path, body, nil)
 }
 
+// cacheSalt is the vLLM cache_salt for requests from a peer, and within a
+// pool's requests, for one of its buyers. It is keyed by a secret of this
+// process, so no peer can compute another's salt.
+func (n *Node) cacheSalt(from peer.ID, buyer string) string {
+	if len(buyer) > 128 {
+		buyer = buyer[:128]
+	}
+	m := hmac.New(sha256.New, n.saltKey[:])
+	m.Write([]byte(from.String() + "\x00" + buyer))
+	return hex.EncodeToString(m.Sum(nil)[:16])
+}
+
 // callUpstreamForPeer is callUpstream for a request a stranger wrote: it passes
 // the boundary in boundary_request.go on the way in and on the way out.
 func (n *Node) callUpstreamForPeer(ctx context.Context, path string, raw []byte, from peer.ID, sealed map[string]string) (*http.Response, bool, *peerError) {
@@ -395,12 +408,22 @@ func (n *Node) callUpstreamForPeer(ctx context.Context, path string, raw []byte,
 		if pe := n.checkSealedBody(path, body); pe != nil {
 			return nil, false, pe
 		}
-	} else if _, _, pe := n.limitPeerRequest(path, body); pe != nil {
-		return nil, false, pe
-	} else if sealed != nil {
-		// The TEE's own gateway must refuse to route the prompt to a
-		// provider it cannot verify, rather than fall back to a plain one.
-		body["provider"] = map[string]any{"aci_verified": true}
+	} else {
+		given, _ := body["cache_salt"].(string) // read before the boundary drops it
+		if _, _, pe := n.limitPeerRequest(path, body); pe != nil {
+			return nil, false, pe
+		}
+		if sealed != nil {
+			// The TEE's own gateway must refuse to route the prompt to a
+			// provider it cannot verify, rather than fall back to a plain one.
+			body["provider"] = map[string]any{"aci_verified": true}
+		}
+		if n.cfg.CacheSalt {
+			if !n.cfg.PaidPeers[from] {
+				given = "" // only a pool separates its buyers; others get one salt each
+			}
+			body["cache_salt"] = n.cacheSalt(from, given)
+		}
 	}
 	resp, stream, err := n.sendUpstream(ctx, path, body, sealed)
 	if err != nil {
