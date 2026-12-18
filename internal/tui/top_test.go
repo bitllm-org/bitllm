@@ -503,7 +503,7 @@ func TestRenderShowsTheNewestLogLines(t *testing.T) {
 	if !strings.Contains(text, "LOG") {
 		t.Fatalf("log section missing:\n%s", text)
 	}
-	if !strings.Contains(text, "line 48") {
+	if !strings.Contains(text, "line 49") { // the newest line, lost when the log section overran by one
 		t.Errorf("newest lines missing:\n%s", text)
 	}
 	if strings.Contains(text, "line 00") || strings.Contains(text, "line 20") {

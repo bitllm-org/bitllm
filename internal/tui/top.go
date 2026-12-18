@@ -317,7 +317,7 @@ func (v *view) render(w, h int) string {
 	lines = append(lines, fit("RATE     "+v.bar()+"   "+v.rate(), w), rule(w))
 
 	// Everything else is the log, newest last, aligned to the bottom.
-	room := h - len(lines) - 1 // one line for the footer
+	room := h - len(lines) - 2 // the body is h-2 lines; the footer is the last of h-1
 	if room >= 2 {
 		lines = append(lines, title("LOG", "last lines", w))
 		logs := v.logs
