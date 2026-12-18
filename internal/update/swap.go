@@ -68,10 +68,11 @@ func swapAtomic(fs fsOps, src, dst string) error {
 // back if the second rename fails.
 func swapRenames(fs fsOps, src, dst string) error {
 	prev := PrevPath(dst)
-	if err := fs.remove(prev); err != nil && !os.IsNotExist(err) {
-		return err
-	}
 	if _, err := os.Stat(dst); err == nil {
+		// Only a dst to keep makes the earlier previous binary stale.
+		if err := fs.remove(prev); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 		if err := fs.rename(dst, prev); err != nil {
 			return err
 		}

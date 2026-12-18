@@ -336,7 +336,9 @@ func TestSwapRenamesFailures(t *testing.T) {
 			t.Fatal(err)
 		}
 		wantFile(t, dst, "new")
-		wantNoFile(t, PrevPath(dst))
+		// As in swapAtomic, the earlier previous binary is all there is to
+		// go back to, so it stays.
+		wantFile(t, PrevPath(dst), "stale")
 		wantNoFile(t, src)
 	})
 }
