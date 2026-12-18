@@ -150,9 +150,12 @@ func getSums(ctx context.Context, hc *http.Client, url string) ([]byte, string, 
 	if resp.StatusCode != http.StatusOK {
 		return nil, "", errors.New(resp.Status)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSumsSize))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSumsSize+1))
 	if err != nil {
 		return nil, "", err
+	}
+	if len(body) > maxSumsSize {
+		return nil, "", fmt.Errorf("SHA256SUMS is larger than %d bytes", maxSumsSize)
 	}
 	return body, resp.Request.URL.Path, nil
 }
@@ -409,7 +412,7 @@ type Runner struct {
 	Timeout      time.Duration // one check and download, not the wait after it; 0 = 30m
 	HealthyAfter time.Duration // how long a start must last to count as healthy; 0 = 60s
 
-	warned     string // the tag whose signature result was last logged; only the Run goroutine uses it
+	warned     string // the tag and signature result last logged ("tag result"); only the Run goroutine uses it
 	skipLogged string // the tag whose skip was last logged; only the Run goroutine uses it
 
 	stateMu sync.Mutex // held for each read, change and write of the state file
@@ -657,14 +660,17 @@ func (r *Runner) install(ctx context.Context) string {
 }
 
 // signatureAllows reports whether a release with this signature result may
-// go ahead. Anything but SigOK is logged once per tag.
+// go ahead; anything but SigOK is logged once per tag and result, and SigOK
+// clears it so a problem that returns is logged again.
 func (r *Runner) signatureAllows(tag, sig string) bool {
 	if sig == SigOK {
+		r.warned = ""
 		return true
 	}
 	err := r.Client.Refusal(tag, sig)
-	if r.warned != tag {
-		r.warned = tag
+	key := tag + " " + sig
+	if r.warned != key {
+		r.warned = key
 		if err != nil {
 			r.logf("update: %v", err)
 		} else {
