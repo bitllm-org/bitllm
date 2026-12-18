@@ -1,0 +1,52 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+@font-face { font-family: "Poppins"; font-weight: 600; src: url("poppins-600.woff2") format("woff2"); }
+:root { --paper:#fff; --ink:#1c3f94; --soft:#4f64a3; --line:#b6c3e6; --edge:#dfe5f4; --box:#fff; }
+.dark { --paper:#0d1117; --ink:#e9eefc; --soft:#9aabd8; --line:#34477c; --edge:#263049; --box:#111a2e; }
+html,body { margin:0; background:transparent; }
+.card { position:relative; width:1280px; height:446px; background:var(--paper); border-radius:14px; overflow:hidden; box-shadow: inset 0 0 0 1px var(--edge); font-family: Inter, system-ui, sans-serif; color:var(--ink); }
+.box { position:absolute; box-sizing:border-box; padding:18px 20px; border:2px solid var(--ink); border-radius:10px; background:var(--box); }
+.box b { display:block; font:600 21px/1.2 Poppins; margin-bottom:8px; }
+.box span { display:block; font-size:15px; line-height:1.45; color:var(--soft); }
+.box code { font: 14.5px ui-monospace, "JetBrains Mono", monospace; color:var(--ink); }
+.seed { border-style:dashed; border-color:var(--soft); }
+.lbl { position:absolute; font-size:15px; color:var(--soft); text-align:center; }
+.grp { position:absolute; font-size:15px; color:var(--soft); text-align:center; }
+.cap { position:absolute; left:40px; right:40px; top:394px; font-size:16.5px; color:var(--soft); text-align:center; }
+svg { position:absolute; left:0; top:0; }
+</style></head>
+<body><script>if (location.hash === "#dark") document.body.className = "dark";</script>
+<div class="card">
+  <svg width="1280" height="446" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <defs><marker id="a" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1L8 5L1 9" stroke="var(--ink)" stroke-width="2" fill="none"/></marker></defs>
+    <!-- first contact -->
+    <path d="M540 128L430 188" stroke="var(--line)" stroke-width="3" stroke-dasharray="2 9"/>
+    <path d="M740 128L850 188" stroke="var(--line)" stroke-width="3" stroke-dasharray="2 9"/>
+    <!-- local hops -->
+    <path d="M252 252H290" stroke="var(--ink)" stroke-width="3" marker-end="url(#a)"/>
+    <path d="M982 252H1020" stroke="var(--ink)" stroke-width="3" marker-end="url(#a)"/>
+    <!-- the request across the network -->
+    <path d="M544 252H600L640 230H690L724 252" stroke="var(--ink)" stroke-width="5"/>
+    <circle cx="726" cy="252" r="8" fill="#d5382c"/>
+    <!-- machine brackets -->
+    <path d="M40 334V344H540V334" stroke="var(--line)" stroke-width="2"/>
+    <path d="M740 334V344H1240V334" stroke="var(--line)" stroke-width="2"/>
+  </svg>
+
+  <div class="box seed" style="left:480px; top:36px; width:320px; height:92px"><b>Seed or public relay</b><span>first contact, DHT, relay for NAT</span></div>
+  <div class="lbl" style="left:360px; top:134px; width:160px">first contact</div>
+  <div class="lbl" style="left:760px; top:134px; width:160px">first contact</div>
+
+  <div class="box" style="left:40px; top:190px; width:212px; height:124px"><b>Your agent</b><span>Claude Code, Codex, any OpenAI client</span></div>
+  <div class="box" style="left:300px; top:190px; width:244px; height:124px"><b>Your node</b><span>gateway on<br><code>127.0.0.1:7778</code></span></div>
+  <div class="box" style="left:740px; top:190px; width:242px; height:124px"><b>A sharer's node</b><span><code>bitllm --upstream</code><br>queue, access rules</span></div>
+  <div class="box" style="left:1028px; top:190px; width:212px; height:124px"><b>Model server</b><span>vLLM, SGLang, llama.cpp, Ollama, MLX</span></div>
+
+  <div class="lbl" style="left:548px; top:266px; width:188px">direct, or relay<br>and hole punch</div>
+  <div class="grp" style="left:40px; top:352px; width:500px">your machine, no open ports</div>
+  <div class="grp" style="left:740px; top:352px; width:500px">a sharer's machine, behind NAT is fine</div>
+
+  <div class="cap">No coordinator: peers find each other through a Kademlia DHT and gossip, and connect directly when they can.</div>
+</div>
+</body></html>

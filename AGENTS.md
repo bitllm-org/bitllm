@@ -48,6 +48,8 @@ package per domain. Tests live with the package they test.
 | `deploy/gpu-host.sh` | installs a GPU host's node beside its model server, as a systemd unit |
 | `deploy/seed-dns.py` | publishes the `_dnsaddr.bootstrap.bitllm.org` seed list through the Cloudflare API, creating new records before deleting old ones |
 | `deploy/test_*.py` | tests for the three above, `scripts/network-kv.sh` and `scripts/network-probe.py`, with no root, no network and no real API. The deploy scripts run as root on live machines, so test their logic this way and never by running them: `python3 -m unittest discover -s deploy -p 'test_*.py'` |
+| `docs/using.md`, `docs/sealed-models.md`, `docs/sharing.md`, `docs/running-a-node.md`, `docs/access.md`, `docs/architecture.md` | the user reference the README links to: gateway use, `tee/` models, serving flags and model names, running and updating a node, credits and access, network roles and seeds. `docs/reference.zh.md` is the same in Chinese. The README stays a short front page: a new flag or behavior goes in these, and in the README only if a first-time user needs it |
+| `docs/images/` | the README banner and request diagram, light and dark. `src/` holds their HTML and `render.sh`, which redraws them |
 | `docs/host-a-gpu.md` | the handoff checklist for a machine that joins the network as a GPU host |
 | `docs/seed-handoff.md` | the deployment handoff for the first public seed and the Cloudflare domain move |
 | `docs/releasing.md` | how to cut, sign, publish, promote and back out a release, and how signing keys are made |
@@ -93,7 +95,8 @@ serves on 127.0.0.1:7778 is `internal/assets/ui.html` and stays here.
 - **User-facing copy** (README, README.zh.md, docs/JOIN.zh.md, and `public/` in bitllm-org/landing-page):
   plain sentences, no em dashes. Keep the three access rules worded the same everywhere, and keep
   `public/llms.txt` there in step with flags and error messages. Keep README.md and README.zh.md in
-  step: same sections, same commands, same flags.
+  step: same sections, same commands, same flags. The same goes for the English pages under `docs/` and
+  `docs/reference.zh.md`.
 
 ## Testing changes against the live network
 
