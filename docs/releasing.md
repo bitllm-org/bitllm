@@ -38,10 +38,16 @@ On the machine that holds your key, in a checkout of the tag:
 
 ```sh
 gh release download vX.Y.Z --pattern SHA256SUMS
-go run ./scripts/sign sign --key /path/to/key --tag vX.Y.Z --sums SHA256SUMS > SHA256SUMS.sig
-go run ./scripts/sign verify --tag vX.Y.Z --sums SHA256SUMS --sig SHA256SUMS.sig
+go run ./scripts/sign sign --pre --key /path/to/key --tag vX.Y.Z --sums SHA256SUMS > SHA256SUMS.sig
+go run ./scripts/sign verify --pre --tag vX.Y.Z --sums SHA256SUMS --sig SHA256SUMS.sig
 gh release upload vX.Y.Z SHA256SUMS.sig
 ```
+
+`--pre` signs for testing only. `bitllm update --tag` installs such a release,
+auto-update never does (nodes report `signature: prerelease`), so a build that
+fails testing can never reach the network, even if it is marked latest by
+mistake or by a leaked GitHub token. The release signature is made only at
+promotion (step 5).
 
 `verify` makes the same check a node makes, against the keys in that checkout.
 If it fails, do not upload, and do not go on to the next step.
@@ -66,8 +72,8 @@ chmod +x bitllm-linux-amd64
 ./bitllm-linux-amd64 update --check --tag vX.Y.Z
 ```
 
-It must print `signature: ok`, and it exits non-zero when the signature is not ok.
-Do not promote until this passes.
+It must print `signature: prerelease` (`ok` once promoted), and it exits non-zero
+when the signature is neither. Do not promote until this passes.
 
 Then try the release on a test node. Run a real request through it and check
 `bitllm --version`. On v0.5.0 or later, this installs it:
@@ -88,9 +94,17 @@ Every seed must run with `--auto-update=false` first, or it replaces itself as
 soon as the release is promoted. For `seed1` and v0.5.0, see
 [seed-handoff.md](seed-handoff.md).
 
+Only now sign it as a release, adding a line to the same file:
+
 ```sh
+go run ./scripts/sign sign --key /path/to/key --tag vX.Y.Z --sums SHA256SUMS >> SHA256SUMS.sig
+go run ./scripts/sign verify --tag vX.Y.Z --sums SHA256SUMS --sig SHA256SUMS.sig
+gh release upload --clobber vX.Y.Z SHA256SUMS.sig
 gh release edit vX.Y.Z --prerelease=false --latest
 ```
+
+Nodes older than the release that introduced `--pre` see a testing-only
+signature as bad; they install the release once it is promoted, like any other.
 
 Nodes with auto-update on now start moving to it, and `install-test` runs the
 public installers against it. Watch a test node that still has auto-update on: it
@@ -148,4 +162,4 @@ public key.
   refuse a release signed by any other key. Add it at least one release before you
   sign with it.
 
-The list has one key. A key added in a release takes effect for the releases after it, so the release that adds one is still signed with a key already in the list. If the only key is lost, nodes cannot take a signed update, and each one has to be reinstalled by hand.
+The list has two keys, and a signature from either is enough. A key added in a release takes effect for the releases after it, so the release that adds one is still signed with a key already in the list. If the only key is lost, nodes cannot take a signed update, and each one has to be reinstalled by hand.
