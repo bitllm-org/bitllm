@@ -299,9 +299,10 @@ func TestHashModelReadErrors(t *testing.T) {
 		t.Errorf("a broken weight symlink: %q, %d, %v; want an fs.ErrNotExist error", h, n, err)
 	}
 
-	// An unreadable weight file is an error too (root reads 0000 files).
-	if os.Geteuid() == 0 {
-		t.Log("running as root: skipping the unreadable file check")
+	// An unreadable weight file is an error too (root reads 0000 files, and
+	// Windows ignores the mode).
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		t.Log("mode 0000 does not stop reads here: skipping the unreadable file check")
 		return
 	}
 	dir = t.TempDir()
