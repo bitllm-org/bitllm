@@ -636,6 +636,12 @@ func (r *Runner) install(ctx context.Context) string {
 		}
 	}
 
+	// The state file is only a cache of a checked release: never let it name
+	// another asset (it goes into the download URL).
+	if st.Asset != AssetName() {
+		r.logf("update: the saved release names asset %q, not %q; not installing", st.Asset, AssetName())
+		return ""
+	}
 	rel := Release{Tag: st.Latest, Asset: st.Asset, Sha256: st.Sha256, Signature: st.Signature}
 	path, err := r.Client.Fetch(ctx, rel, filepath.Dir(r.Executable))
 	if err != nil {

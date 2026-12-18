@@ -365,7 +365,7 @@ func limitTemplateKwargs(body map[string]any) []string {
 	var dropped []string
 	kept := 0
 	for k, e := range kw {
-		if kept < maxKwargs && len(k) <= maxKwargText && scalarKwarg(e) {
+		if kept < maxKwargs && len(k) <= maxKwargText && scalarKwarg(e) && !deniedKwarg[strings.ToLower(k)] {
 			kept++
 			continue
 		}
@@ -374,6 +374,12 @@ func limitTemplateKwargs(body map[string]any) []string {
 	}
 	return dropped
 }
+
+// deniedKwarg: template kwargs that would let a peer swap the server's chat
+// template (a Jinja program) or change what the endpoint returns. vLLM ignores
+// a request chat_template unless started with --trust-request-chat-template,
+// but the node must not rely on how its upstream is configured.
+var deniedKwarg = map[string]bool{"chat_template": true, "tokenize": true}
 
 func scalarKwarg(v any) bool {
 	switch x := v.(type) {
