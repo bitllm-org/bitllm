@@ -1,0 +1,46 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+@font-face { font-family: "Poppins"; font-weight: 600; src: url("poppins-600.woff2") format("woff2"); }
+:root { --paper:#fff; --ink:#1c3f94; --soft:#4f64a3; --lane:#c9d3ee; --path:#1c3f94; --red:#d5382c; --sel:#1c3f94; }
+.dark { --paper:#0d1117; --ink:#e9eefc; --soft:#9aabd8; --lane:#26355e; --path:#7f9cf0; --sel:#1c3f94; }
+html,body { margin:0; background:transparent; }
+.card { position:relative; width:1280px; height:400px; background:var(--paper); border-radius:14px; overflow:hidden; font-family: Inter, system-ui, sans-serif; color:var(--ink); }
+.card { box-shadow: inset 0 0 0 1px #dfe5f4; }
+.dark .card { box-shadow: inset 0 0 0 1px #263049; }
+.sel { position:absolute; left:0; right:0; top:0; height:20px; background:var(--sel); }
+.sel::after { content:""; position:absolute; left:0; right:0; top:9px; border-top:2px dashed #fff; }
+.txt { position:absolute; left:72px; top:66px; width:660px; }
+.mark { display:flex; align-items:center; gap:14px; font:600 30px/1 Poppins; }
+.mark svg { width:44px; height:44px; }
+h1 { margin:38px 0 20px; font:600 60px/1.04 Poppins; letter-spacing:-.03em; }
+p { margin:0; font-size:21px; line-height:1.5; color:var(--soft); }
+.art { position:absolute; right:0; top:20px; width:560px; height:380px; }
+</style></head>
+<body><script>if (location.hash === "#dark") document.body.className = "dark";</script>
+<div class="card">
+  <div class="sel"></div>
+  <div class="txt">
+    <div class="mark">
+      <svg viewBox="0 0 64 64"><rect width="64" height="64" rx="13" fill="#1c3f94"/><path d="M11 18H53M11 46H53M11 32H53" fill="none" stroke="#5f7cc4" stroke-width="5" stroke-linecap="round"/><path d="M11 18H20L34 46H49" fill="none" stroke="#fff" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round"/><circle cx="49" cy="46" r="5.4" fill="#d5382c"/></svg>
+      BitLLM
+    </div>
+    <h1>Intelligence,<br>person to person.</h1>
+    <p>Open models, shared by the people who run them.<br>One endpoint on your machine. No account, no middleman.</p>
+  </div>
+  <svg class="art" viewBox="0 0 560 380" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <!-- lanes: the machines on the network -->
+    <g stroke="var(--lane)" stroke-width="10">
+      <path d="M40 70H520"/><path d="M40 135H520"/><path d="M40 200H520"/><path d="M40 265H520"/><path d="M40 330H520"/>
+    </g>
+    <!-- other nodes, resting on their lanes -->
+    <g fill="var(--paper)" stroke="var(--lane)" stroke-width="6">
+      <circle cx="430" cy="70" r="11"/><circle cx="300" cy="135" r="11"/><circle cx="470" cy="200" r="11"/><circle cx="200" cy="330" r="11"/><circle cx="360" cy="330" r="11"/>
+    </g>
+    <!-- one request crossing lanes to the server that answers -->
+    <path d="M40 70H130L250 265H452" stroke="var(--path)" stroke-width="12"/>
+    <circle cx="40" cy="70" r="13" fill="var(--paper)" stroke="var(--path)" stroke-width="7"/>
+    <circle cx="460" cy="265" r="19" fill="#d5382c"/>
+  </svg>
+</div>
+</body></html>
