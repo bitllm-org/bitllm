@@ -22,7 +22,8 @@ bitllm --upstream http://localhost:8000/v1 --concurrency 2
 - `--max-tokens` (default 32768): the most new tokens one peer request may ask for. Peers also get one
   choice per request (`n` is dropped).
 - Requests from peers are narrowed: your node forwards known fields only, `data:` images only, and
-  one prompt per `/completions` request. `--peer-field NAME` adds a field. Your own requests to your
+  one prompt per `/completions` request. `messages` must be a list of objects with `content` (an
+  assistant turn that calls tools may leave it out). `--peer-field NAME` adds a field. Your own requests to your
   own server are not narrowed.
 - Images: if your server caps images per prompt (vLLM's `--limit-mm-per-prompt`), the node learns the
   cap from the server's first refusal and from then on sends only the newest images, with a short note

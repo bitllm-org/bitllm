@@ -263,6 +263,7 @@ func (w *peerWriter) emptyWrite() bool {
 
 const (
 	msgOnePrompt   = "one prompt per request"
+	msgBadMessages = "messages must be a list of objects, each with content"
 	msgUpstream    = "upstream unavailable"
 	maxPeerErrMsg  = 1 << 10 // an upstream refusal as a peer sees it
 	maxLoggedNames = 8       // dropped field names in one log line
@@ -297,7 +298,8 @@ var peerFields = map[string]map[string]bool{
 
 // limitPeerRequest cuts a decoded request from a peer down to what peerFields
 // allows and to inline images only, and returns the fields it dropped and how
-// many attachments it replaced. An answer other than nil is the refusal.
+// many attachments it replaced. An answer other than nil is the refusal: for
+// more than one prompt, or for messages in a shape the image check cannot read.
 func (n *Node) limitPeerRequest(path string, body map[string]any) (dropped []string, replaced int, pe *peerError) {
 	for k := range body {
 		if !peerFields[path][k] && !slices.Contains(n.cfg.PeerFields, k) {
@@ -311,14 +313,19 @@ func (n *Node) limitPeerRequest(path string, body map[string]any) (dropped []str
 			return nil, 0, &peerError{status: 400, msg: msgOnePrompt}
 		}
 	} else {
-		msgs, _ := body["messages"].([]any)
+		msgs, ok := body["messages"].([]any)
+		if !ok {
+			return nil, 0, &peerError{status: 400, msg: msgBadMessages}
+		}
 		for _, m := range msgs {
-			if m, ok := m.(map[string]any); ok {
-				c, r := limitContent(m["content"])
-				if r > 0 {
-					m["content"] = c
-					replaced += r
-				}
+			m, ok := m.(map[string]any)
+			if !ok || !hasContent(m) {
+				return nil, 0, &peerError{status: 400, msg: msgBadMessages}
+			}
+			c, r := limitContent(m["content"])
+			if r > 0 {
+				m["content"] = c
+				replaced += r
 			}
 		}
 		if c, r := limitContent(body["system"]); r > 0 {
@@ -331,6 +338,16 @@ func (n *Node) limitPeerRequest(path string, body map[string]any) (dropped []str
 			path, len(dropped), fieldNames(dropped), replaced)
 	}
 	return dropped, replaced, nil
+}
+
+// hasContent reports whether a message has a content field. Null counts: it is
+// what an assistant turn that only calls tools carries. Such a turn may also
+// leave the field out, as the OpenAI API allows.
+func hasContent(m map[string]any) bool {
+	if _, ok := m["content"]; ok {
+		return true
+	}
+	return m["role"] == "assistant" && (m["tool_calls"] != nil || m["function_call"] != nil)
 }
 
 // fieldNames is a capped, quoted list for the log: the names come from a peer.

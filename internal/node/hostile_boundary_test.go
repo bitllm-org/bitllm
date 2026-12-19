@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -268,6 +269,64 @@ func TestOnePrompt(t *testing.T) {
 	}
 	if hdr := askPeer(t, h, n, "/completions", `{"model":"ds"}`); hdr.Status != 400 {
 		t.Errorf("no prompt: %+v", hdr)
+	}
+}
+
+// TestMessagesShape: messages the image check cannot read are refused and never
+// reach our server; an assistant turn that only calls tools needs no content.
+func TestMessagesShape(t *testing.T) {
+	t.Parallel()
+	up, last := recordingUpstream(t)
+	n := servedBy(t, up, Config{})
+	h := rawPeer(t, n, nil, "")
+	const image = `{"type":"image_url","image_url":{"url":"http://remote.test/a"}}`
+	const calls = `"tool_calls":[{"id":"t1","type":"function","function":{"name":"f","arguments":"{}"}}]`
+	for _, path := range []string{"/chat/completions", "/messages"} {
+		for _, field := range []string{
+			``, // no messages at all
+			`,"messages":null`,
+			`,"messages":"hello"`,
+			`,"messages":7`,
+			`,"messages":{"role":"user","content":[` + image + `]}`,
+			`,"messages":["hello"]`,
+			`,"messages":[null]`,
+			`,"messages":[` + image + `]`,
+			`,"messages":[[{"role":"user","content":[` + image + `]}]]`,
+			`,"messages":[{"role":"user"}]`,
+			`,"messages":[{"role":"user","Content":[` + image + `]}]`,
+			`,"messages":[{"role":"user",` + calls + `}]`,
+			`,"messages":[{"role":"assistant"}]`,
+			`,"messages":[{"role":"assistant","tool_calls":null}]`,
+			`,"messages":[{"role":"user","content":"hi"},` + image + `]`,
+		} {
+			hdr := askPeer(t, h, n, path, `{"model":"ds"`+field+`}`)
+			if hdr.Status != 400 || hdr.Error != msgBadMessages {
+				t.Errorf("%s %s answered: %+v", path, field, hdr)
+			}
+		}
+	}
+	if b := last(); b != nil {
+		t.Errorf("a refused request reached the server: %v", b)
+	}
+	for _, msgs := range []string{
+		`[]`,
+		`[{"role":"user","content":"hi"}]`,
+		`[{"role":"user","content":[{"type":"text","text":"hi"}]}]`,
+		`[{"role":"user","content":"hi"},{"role":"assistant",` + calls + `},{"role":"tool","tool_call_id":"t1","content":"ok"}]`,
+		`[{"role":"user","content":"hi"},{"role":"assistant","content":null,` + calls + `},{"role":"tool","tool_call_id":"t1","content":"ok"}]`,
+		`[{"role":"user","content":"hi"},{"role":"assistant","function_call":{"name":"f","arguments":"{}"}},{"role":"function","name":"f","content":"ok"}]`,
+	} {
+		if hdr := askPeer(t, h, n, "/chat/completions", `{"model":"ds","messages":`+msgs+`}`); hdr.Status != 200 {
+			t.Errorf("%s refused: %+v", msgs, hdr)
+			continue
+		}
+		var want any
+		if err := json.Unmarshal([]byte(msgs), &want); err != nil {
+			t.Fatal(err)
+		}
+		if got := last()["messages"]; !reflect.DeepEqual(got, want) {
+			t.Errorf("sent %s, the server got %v", msgs, got)
+		}
 	}
 }
 
