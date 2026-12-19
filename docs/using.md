@@ -45,7 +45,8 @@ your server is down, the gateway answers 503. `--peer-fallback` opts in to using
 those peers can read the prompts.
 
 Hosts narrow what they take from peers: known fields only, `data:` images only, one prompt per
-`/completions` request. If a client sends an unusual field, the host may need `--peer-field` for it.
+`/completions` request, and `messages` only as a list of objects with `content` (an assistant turn that
+calls tools may leave it out). If a client sends an unusual field, the host may need `--peer-field` for it.
 
 ## What you should know
 

@@ -168,6 +168,27 @@ func fzNodeOnePromptShape(v any) bool {
 	return false
 }
 
+// fzNodeMessagesShape is the messages contract: a list of objects that each
+// have a content field, which only an assistant turn that calls tools may omit.
+func fzNodeMessagesShape(v any) bool {
+	list, ok := v.([]any)
+	if !ok {
+		return false
+	}
+	for _, e := range list {
+		m, ok := e.(map[string]any)
+		if !ok {
+			return false
+		}
+		_, content := m["content"]
+		calls := m["tool_calls"] != nil || m["function_call"] != nil
+		if !content && (m["role"] != "assistant" || !calls) {
+			return false
+		}
+	}
+	return true
+}
+
 // FuzzLimitPeerRequest: what a peer's request keeps after the allow-list,
 // kwargs cap, media rewrite and single-prompt check, and that a second pass
 // has nothing left to do.
@@ -269,11 +290,17 @@ func FuzzLimitPeerRequest(f *testing.F) {
 	}
 	add(1, `{"model":"ds"}`)
 
-	// "messages" in shapes other than a list of message objects reaches the
-	// server unchanged; only the properties above are checked on them here.
+	// "messages" in shapes the media walk cannot read is refused; an assistant
+	// turn that only calls tools may leave content out.
 	add(0, `{"messages":"hello"}`)
 	add(0, `{"messages":[1,"x",{"type":"image_url","image_url":"http://remote.test/a"}]}`)
 	add(2, `{"messages":{"role":"user","content":"hi"}}`)
+	add(0, `{"model":"ds"}`)
+	add(0, `{"messages":[{"role":"user"}]}`)
+	add(0, `{"messages":[{"role":"user","tool_calls":[{}]}]}`)
+	add(0, `{"messages":[{"role":"assistant"}]}`)
+	add(0, `{"messages":[{"role":"assistant","tool_calls":[{}]}]}`)
+	add(0, `{"messages":[{"role":"assistant","content":null,"function_call":{}}]}`)
 
 	f.Fuzz(func(t *testing.T, raw []byte, pathIndex uint8) {
 		body, pe := decodeRequest(raw)
@@ -285,13 +312,24 @@ func FuzzLimitPeerRequest(f *testing.F) {
 		for k := range body {
 			before[k] = true
 		}
+		wantRefusal := ""
+		if path == "/completions" {
+			if !fzNodeOnePromptShape(body["prompt"]) {
+				wantRefusal = msgOnePrompt
+			}
+		} else if !fzNodeMessagesShape(body["messages"]) {
+			wantRefusal = msgBadMessages
+		}
 		n := &Node{cfg: Config{PeerFields: []string{"repetition_penalty"}}}
 		dropped, _, pe := n.limitPeerRequest(path, body)
 		if pe != nil {
-			if path != "/completions" || pe.status != 400 || pe.msg != msgOnePrompt {
-				t.Fatalf("%s: refused with %+v (%q)", path, pe, pe.msg)
+			if wantRefusal == "" || pe.status != 400 || pe.msg != wantRefusal {
+				t.Fatalf("%s: refused with %+v (%q), want %q", path, pe, pe.msg, wantRefusal)
 			}
 			return
+		}
+		if wantRefusal != "" {
+			t.Fatalf("%s: passed, want the refusal %q: %s", path, wantRefusal, raw)
 		}
 
 		out, err := json.Marshal(body)
@@ -354,16 +392,11 @@ func FuzzLimitPeerRequest(f *testing.F) {
 			if sys, ok := body["system"]; ok {
 				fzNodeCheckContent(t, "system", sys)
 			}
-			if msgs, ok := body["messages"].([]any); ok {
-				for i, m := range msgs {
-					mm, ok := m.(map[string]any)
-					if !ok {
-						continue
-					}
-					if c, ok := mm["content"]; ok {
-						fzNodeCheckContent(t, fmt.Sprintf("messages[%d].content", i), c)
-					}
-				}
+			if !fzNodeMessagesShape(body["messages"]) {
+				t.Fatalf("%s: messages left as %#v", path, body["messages"])
+			}
+			for i, m := range body["messages"].([]any) {
+				fzNodeCheckContent(t, fmt.Sprintf("messages[%d].content", i), m.(map[string]any)["content"])
 			}
 		}
 
