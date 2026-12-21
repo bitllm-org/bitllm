@@ -77,9 +77,35 @@ type ChainAllowlist struct {
 	Client *http.Client
 }
 
-// DefaultChain is the allowlist a node uses: Base mainnet, two endpoints
-// must agree.
-var DefaultChain Allowlist = &ChainAllowlist{RPCs: BaseRPCs, Quorum: 2}
+// EthereumRPCs are public Ethereum mainnet (chain 1) endpoints run by
+// different operators.
+var EthereumRPCs = []string{
+	"https://ethereum-rpc.publicnode.com",
+	"https://eth.llamarpc.com",
+	"https://1rpc.io/eth",
+	"https://eth.drpc.org",
+	"https://cloudflare-eth.com",
+}
+
+// AppChains reads each app's allowlist on the chain its contract lives on,
+// keyed by app ID. An app it does not know is an error, so the build is
+// refused.
+type AppChains map[string]Allowlist
+
+func (c AppChains) ComposeAllowed(ctx context.Context, appID, compose string) (bool, error) {
+	a, ok := c[appID]
+	if !ok {
+		return false, fmt.Errorf("aci: no chain known for app 0x%s", appID)
+	}
+	return a.ComposeAllowed(ctx, appID, compose)
+}
+
+// DefaultChain is the allowlist a node uses: each of phalaApps on its own
+// chain, two endpoints must agree.
+var DefaultChain Allowlist = AppChains{
+	phalaBaseApp: &ChainAllowlist{RPCs: BaseRPCs, Quorum: 2},
+	phalaEthApp:  &ChainAllowlist{RPCs: EthereumRPCs, Quorum: 2},
+}
 
 func (c *ChainAllowlist) ComposeAllowed(ctx context.Context, appID, compose string) (bool, error) {
 	if len(appID) != 40 || len(compose) != 64 {

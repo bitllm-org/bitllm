@@ -219,3 +219,57 @@ func TestReplayRefusesLateAppEvents(t *testing.T) {
 		}
 	}
 }
+
+const composeA4b52d3 = "13af36ec0cfa0862bed46d765e7a0a9e2a77e18e91f084922677b250cb146641"
+
+// verifyA4b52d3 checks the saved report of the first build on Phala's
+// Ethereum app (gateway-stable-2026-12-19, dstack-0.6.7) against pol.
+func verifyA4b52d3(t *testing.T, pol Policy) (*Verified, error) {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/redpill-attestation-a4b52d3.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, _ := os.ReadFile("testdata/redpill-attestation-a4b52d3.nonce")
+	ts, _ := os.ReadFile("testdata/redpill-attestation-a4b52d3.time")
+	sec, _ := strconv.ParseInt(strings.TrimSpace(string(ts)), 10, 64)
+	return Verify(raw, strings.TrimSpace(string(nonce)), time.Unix(sec, 0), pol)
+}
+
+func TestVerifyGatewayA4b52d3Report(t *testing.T) {
+	v, err := verifyA4b52d3(t, DefaultPolicy.With(Policy{Chain: &fakeChain{err: errors.New("must not be asked")}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Trust != TrustReviewed || v.ComposeHash != composeA4b52d3 || !strings.HasPrefix(v.RepoCommit, "a4b52d3") {
+		t.Fatalf("trust %q commit %s compose %s", v.Trust, v.RepoCommit, v.ComposeHash)
+	}
+}
+
+// A later build on the Ethereum app is read from that app's contract on
+// Ethereum, never from the Base one.
+func TestOnchainEthereumApp(t *testing.T) {
+	base, eth := &fakeChain{err: errors.New("wrong chain")}, &fakeChain{listed: true}
+	v, err := verifyA4b52d3(t, unreviewed(AppChains{phalaBaseApp: base, phalaEthApp: eth}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Trust != TrustOnchain || v.App != "Phala private-ai-gateway (Ethereum)" || len(base.calls) != 0 {
+		t.Fatalf("trust %q app %q base calls %v", v.Trust, v.App, base.calls)
+	}
+	if len(eth.calls) != 1 || eth.calls[0] != phalaEthApp+" "+composeA4b52d3 {
+		t.Fatalf("calls %v", eth.calls)
+	}
+	if _, err := verifyA4b52d3(t, unreviewed(AppChains{phalaBaseApp: &fakeChain{listed: true}})); err == nil {
+		t.Fatal("accepted an app with no chain")
+	}
+}
+
+func TestDefaultChainCoversEveryApp(t *testing.T) {
+	chains := DefaultChain.(AppChains)
+	for _, a := range phalaApps {
+		if chains[a.AppID] == nil {
+			t.Errorf("no chain for %s", a.Name)
+		}
+	}
+}
