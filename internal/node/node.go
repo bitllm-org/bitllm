@@ -1632,7 +1632,7 @@ func (n *Node) Addrs() []string {
 
 // SeedConnected reports whether this node is connected to any of its seeds.
 func (n *Node) SeedConnected() bool {
-	for _, ai := range n.relays {
+	for _, ai := range n.seeds() {
 		if n.host.Network().Connectedness(ai.ID) == network.Connected {
 			return true
 		}
