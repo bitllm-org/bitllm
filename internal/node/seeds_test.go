@@ -126,3 +126,22 @@ func TestRefreshSeedsNeverEmpties(t *testing.T) {
 		t.Fatalf("seeds after a DNS failure: %v", got)
 	}
 }
+
+// TestSeedConnectedDuringRefresh: the join-code timer asks for the seeds while
+// a refresh may be replacing them. It fails only under -race.
+func TestSeedConnectedDuringRefresh(t *testing.T) {
+	n := testNode(t, t.Context(), Config{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 200 {
+			n.relayMu.Lock()
+			n.relays = []peer.AddrInfo{{ID: n.self}}
+			n.relayMu.Unlock()
+		}
+	}()
+	for range 200 {
+		n.SeedConnected()
+	}
+	<-done
+}
