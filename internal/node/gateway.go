@@ -421,19 +421,20 @@ func (n *Node) complete(path string) http.HandlerFunc {
 		refused := map[peer.ID]bool{} // servers that serve only an allow list we are not on
 		capped := map[peer.ID]bool{}  // sealed servers asked again within the token limit they named
 		saidBusy := map[peer.ID]bool{}
-		known := map[peer.ID]bool{} // every server this request has had in its list
+		failed := map[peer.ID]bool{} // servers that failed this request, not asked again
+		known := map[peer.ID]bool{}  // every server this request has had in its list
 		for _, p := range cands {
 			known[p] = true
 		}
 		deadline := time.Now().Add(busyWait)
 		for {
-			busy, tried := true, 0
+			waiting, tried := false, 0 // waiting: a server we asked is busy
 			for i := 0; i < len(cands); i++ {
 				p := cands[i]
 				if tried == 3 {
 					break
 				}
-				if refused[p] || r.Context().Err() != nil {
+				if refused[p] || failed[p] || r.Context().Err() != nil {
 					continue
 				}
 				remaining := time.Until(deadline)
@@ -460,7 +461,7 @@ func (n *Node) complete(path string) http.HandlerFunc {
 					if err != nil {
 						n.peerMem.failed(p, offer, time.Now())
 						tried++
-						busy = false
+						failed[p] = true
 						last = &peerError{status: 502, msg: teeErr(err)}
 						if next := time.Now().Add(peerWait); next.After(deadline) {
 							deadline = next
@@ -571,22 +572,22 @@ func (n *Node) complete(path string) http.HandlerFunc {
 				if !errors.As(err, &pe) || !isBusy(pe.status, pe.msg) {
 					log.Printf("peer %s: %s", p, cleanPeerText(err.Error(), maxPeerText))
 					n.peerMem.failed(p, offer, time.Now())
-					busy = false
+					failed[p] = true
 					// The time spent on a failure is no reason to skip the next
 					// peer: this round is bounded by its three tries.
 					if next := time.Now().Add(peerWait); next.After(deadline) {
 						deadline = next
 					}
 				} else {
-					saidBusy[p] = true
+					saidBusy[p], waiting = true, true
 				}
 				last = err
 			}
-			if tried == 0 || !busy || time.Now().After(deadline) || r.Context().Err() != nil {
+			if tried == 0 || !waiting || time.Now().After(deadline) || r.Context().Err() != nil {
 				// A node that just started may know only the first server it
 				// heard of, and that one may be out of reach. Others can
 				// announce while we wait on it: ask those before giving up.
-				if tried > 0 && !busy && time.Now().Before(deadline) && r.Context().Err() == nil {
+				if tried > 0 && !waiting && time.Now().Before(deadline) && r.Context().Err() == nil {
 					if c := heardSince(only(n.candidates(offer)), known); len(c) > 0 {
 						cands = c
 						continue
@@ -594,8 +595,10 @@ func (n *Node) complete(path string) http.HandlerFunc {
 				}
 				break
 			}
-			// Everything we asked refused at once. Wait a little, then look
-			// at the freshest announces rather than the same stale list.
+			// A server we asked is busy, though another may have failed: the
+			// busy one may answer before the deadline (#74). Wait a little,
+			// then look at the freshest announces rather than the same stale
+			// list. A server that failed is not asked again.
 			time.Sleep(busyBackoff)
 			if c := only(n.candidates(offer)); len(c) > 0 {
 				cands = c

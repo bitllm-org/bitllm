@@ -7,11 +7,13 @@ import (
 	"net"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bitllm-org/bitllm/internal/protocol"
 	"github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/peerstore"
 	ma "github.com/multiformats/go-multiaddr"
@@ -252,6 +254,27 @@ func TestAskPeerHeardWhileDialing(t *testing.T) {
 	client.Gateway().ServeHTTP(w, r)
 	if w.Code != 502 {
 		t.Fatalf("got %d from %q: %s", w.Code, w.Header().Get("X-Bitllm-Peer"), w.Body)
+	}
+}
+
+// TestBusyServerOutlastsUnreachableOne: a round in which one server says busy
+// and another cannot be dialed is still a reason to wait for the busy one
+// (#74).
+func TestBusyServerOutlastsUnreachableOne(t *testing.T) {
+	setVar(t, &dialTimeout, 300*time.Millisecond)
+	setVar(t, &busyBackoff, 10*time.Millisecond)
+	client, _ := clientWithSilentServer(t)
+	var refusals atomic.Int32
+	busy := addScriptedPeer(t, client, "m", 1, func(s network.Stream, req inferReq) {
+		if refusals.Add(1) <= 3 {
+			refuseWith(429, msgBusy)(s, req)
+			return
+		}
+		honestAnswer(s, req)
+	})
+	got, hdr, body, err := ask(t, gatewayOf(t, client), chatPath, chatBody)
+	if err != nil || got != 200 || hdr.Get("X-Bitllm-Peer") != busy.id.String() {
+		t.Fatalf("got %d %q from %q, %v", got, body, hdr.Get("X-Bitllm-Peer"), err)
 	}
 }
 
