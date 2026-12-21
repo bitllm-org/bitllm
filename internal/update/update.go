@@ -430,6 +430,7 @@ type Runner struct {
 	applied   string
 	signature string
 	pending   bool
+	failed    string // why the last check or install did not work, "" when it did
 }
 
 // Status is what GET /status shows about updates. Empty before the first
@@ -452,6 +453,9 @@ func (r *Runner) Status() map[string]any {
 	}
 	if r.pending {
 		out["pending_restart"] = true
+	}
+	if r.failed != "" {
+		out["error"] = r.failed
 	}
 	if r.RolledBackFrom != "" {
 		out["rolled_back_from"] = r.RolledBackFrom
@@ -476,6 +480,17 @@ func (r *Runner) setPending(pending bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pending = pending
+}
+
+// setFailed keeps err for Status, so a node that cannot update says so where its
+// owner looks. nil clears it.
+func (r *Runner) setFailed(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.failed = ""
+	if err != nil {
+		r.failed = err.Error()
+	}
 }
 
 func (r *Runner) logf(format string, args ...any) {
@@ -589,6 +604,7 @@ func (r *Runner) install(ctx context.Context) string {
 	if st.Checked.IsZero() || time.Since(st.Checked) >= r.cacheFor() || (st.Latest != "" && st.Signature == "") {
 		rel, err := r.Client.Latest(ctx)
 		st.Checked = time.Now()
+		r.setFailed(err)
 		if err != nil {
 			checkFailed = true
 			r.logf("update: %v", err)
@@ -651,12 +667,14 @@ func (r *Runner) install(ctx context.Context) string {
 	}
 	rel := Release{Tag: st.Latest, Asset: st.Asset, Sha256: st.Sha256, Signature: st.Signature}
 	path, err := r.Client.Fetch(ctx, rel, filepath.Dir(r.Executable))
+	r.setFailed(err)
 	if err != nil {
 		r.logf("update: %v", err)
 		return ""
 	}
 	if err := Swap(path, r.Executable); err != nil {
 		os.Remove(path)
+		r.setFailed(fmt.Errorf("cannot replace %s: %w", r.Executable, err))
 		r.logf("update: cannot replace %s: %v", r.Executable, err)
 		return ""
 	}

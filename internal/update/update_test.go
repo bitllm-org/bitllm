@@ -1447,3 +1447,29 @@ func TestWriteAtomicRenameFailure(t *testing.T) {
 		t.Error("the directory was changed")
 	}
 }
+
+// TestStatusShowsFailure: a node that cannot check or install says so in its
+// status until a check works again.
+func TestStatusShowsFailure(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the test binary is a shell script")
+	}
+	r := newRelease(t, "v9.9.9", script("v9.9.9"))
+	dir := t.TempDir()
+	target := filepath.Join(dir, "bitllm")
+	os.WriteFile(target, []byte("old"), 0o755)
+	run := runnerFor(t, r, dir, target)
+	run.CacheFor = time.Nanosecond
+	good := run.Client
+	run.Client = &Client{Sums: "http://127.0.0.1:1/%s", Asset: "http://127.0.0.1:1/%s/%s", HTTP: &http.Client{}}
+
+	run.once(context.Background())
+	if st := run.Status(); st["error"] == nil {
+		t.Fatalf("a failed check left no error: %v", st)
+	}
+	run.Client = good
+	run.once(context.Background())
+	if st := run.Status(); st["error"] != nil || st["applied"] != "v9.9.9" {
+		t.Fatalf("after a good check: %v", st)
+	}
+}
