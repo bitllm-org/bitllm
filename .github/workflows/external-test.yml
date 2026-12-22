@@ -9,7 +9,7 @@ on:
     inputs:
       model:
         description: model to request
-        default: deepseek-v4.1-flash-1214-uncensored
+        default: tee/deepseek/deepseek-v4.1-flash-1214
 permissions:
   contents: read
 jobs:
@@ -25,7 +25,7 @@ jobs:
       - name: join and request
         env:
           # A scheduled run has no inputs, so it needs the default here as well.
-          MODEL: ${{ inputs.model || 'deepseek-v4.1-flash-1214-uncensored' }}
+          MODEL: ${{ inputs.model || 'tee/deepseek/deepseek-v4.1-flash-1214' }}
         run: |
           ./bitllm --mdns=false --upnp=false > node.log 2>&1 &
           for _ in $(seq 1 90); do

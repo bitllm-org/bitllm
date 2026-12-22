@@ -26,7 +26,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      MODELS: ${{ inputs.models || 'deepseek-v4.1-flash-1214-uncensored junmo-k/GLM-5.3-Flash-FP4-Local-Piecrust-Abliterated-MLX' }}
+      MODELS: ${{ inputs.models || 'tee/deepseek/deepseek-v4.1-flash-1214 tee/phala/deepseek-v4.1-flash-1214-uncensored' }}
       # A run with its own models is a test, and must not open or close an issue.
       TEST: ${{ inputs.models != '' }}
     steps:
