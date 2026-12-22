@@ -380,7 +380,7 @@ func TestParsePolicy(t *testing.T) {
 	}
 	// What Verify prints for an unknown build goes into a file as it is.
 	entry := err2entry(t, raw, nonce, at)
-	if q, err := ParsePolicy([]byte(`{"accept":[` + entry + `]}`)); err != nil || q.Accept[0] != (Measurements{MRTD: d.MRTD, RTMR1: d.RTMR1, RTMR2: d.RTMR2, ComposeHash: d.ComposeHash}) {
+	if q, err := ParsePolicy([]byte(`{"accept":[` + entry + `]}`)); err != nil || q.Accept[0] != (Measurements{MRTD: d.MRTD, RTMR1: d.RTMR1, RTMR2: d.RTMR2, ComposeHash: d.ComposeHash, AppID: d.AppID, KeyProvider: d.KeyProvider}) {
 		t.Fatalf("the printed entry: %v %+v", err, q)
 	}
 

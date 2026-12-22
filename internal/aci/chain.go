@@ -208,7 +208,7 @@ func ethCallBool(ctx context.Context, client *http.Client, url string, call []by
 func matchApp(apps []App, m Measurements, ev rtmr3) *App {
 	for i := range apps {
 		a := &apps[i]
-		if a.AppID == "" || a.AppID != ev.appID || ev.keyProvider != `{"name":"kms","id":"`+a.KMS+`"}` {
+		if a.AppID == "" || a.AppID != ev.appID || ev.keyProvider != kmsProvider(a.KMS) {
 			continue
 		}
 		for _, os := range a.OS {

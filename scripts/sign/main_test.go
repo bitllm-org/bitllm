@@ -2,10 +2,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
+	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -68,7 +73,7 @@ func TestKeygenSignVerifyRoundTrip(t *testing.T) {
 	trust(t, pub)
 	sums := writeFile(t, "SHA256SUMS", testSums)
 
-	line := runOK(t, "sign", "--key", key, "--tag", "v1.2.3", "--sums", sums)
+	line := runOK(t, "sign", "--commit", testCommit, "--key", key, "--tag", "v1.2.3", "--sums", sums)
 	if strings.Count(line, "\n") != 1 || !strings.HasSuffix(line, "\n") {
 		t.Errorf("sign printed %q, want one line", line)
 	}
@@ -83,8 +88,8 @@ func TestVerifyFails(t *testing.T) {
 	key, pub := newKey(t)
 	otherKey, otherPub := newKey(t)
 	sums := writeFile(t, "SHA256SUMS", testSums)
-	sig := writeFile(t, "SHA256SUMS.sig", []byte(runOK(t, "sign", "--key", key, "--tag", "v1.2.3", "--sums", sums)))
-	otherSig := writeFile(t, "SHA256SUMS.sig", []byte(runOK(t, "sign", "--key", otherKey, "--tag", "v1.2.3", "--sums", sums)))
+	sig := writeFile(t, "SHA256SUMS.sig", []byte(runOK(t, "sign", "--commit", testCommit, "--key", key, "--tag", "v1.2.3", "--sums", sums)))
+	otherSig := writeFile(t, "SHA256SUMS.sig", []byte(runOK(t, "sign", "--commit", testCommit, "--key", otherKey, "--tag", "v1.2.3", "--sums", sums)))
 	empty := writeFile(t, "SHA256SUMS.sig", nil)
 	tampered := writeFile(t, "SHA256SUMS", append(bytes.Clone(testSums), '\n'))
 
@@ -119,8 +124,8 @@ func TestTwoSignaturesInOneFile(t *testing.T) {
 	keyA, pubA := newKey(t)
 	keyB, pubB := newKey(t)
 	sums := writeFile(t, "SHA256SUMS", testSums)
-	lines := runOK(t, "sign", "--key", keyA, "--tag", "v1.2.3", "--sums", sums) +
-		runOK(t, "sign", "--key", keyB, "--tag", "v1.2.3", "--sums", sums)
+	lines := runOK(t, "sign", "--commit", testCommit, "--key", keyA, "--tag", "v1.2.3", "--sums", sums) +
+		runOK(t, "sign", "--commit", testCommit, "--key", keyB, "--tag", "v1.2.3", "--sums", sums)
 	sig := writeFile(t, "SHA256SUMS.sig", []byte(lines))
 	for _, pub := range []string{pubA, pubB} {
 		trust(t, pub)
@@ -157,13 +162,13 @@ func TestSignRefuses(t *testing.T) {
 	key, _ := newKey(t)
 	sums := writeFile(t, "SHA256SUMS", testSums)
 	for _, tag := range []string{"main", "dev", "v1.2", "v1.2.3-rc1", "1.2.3"} {
-		if got := runFails(t, "sign", "--key", key, "--tag", tag, "--sums", sums); !strings.Contains(got, "not a release tag") {
+		if got := runFails(t, "sign", "--commit", testCommit, "--key", key, "--tag", tag, "--sums", sums); !strings.Contains(got, "not a release tag") {
 			t.Errorf("sign --tag %s: %q", tag, got)
 		}
 	}
 	notKey := writeFile(t, "release.key", []byte("not a key\n"))
-	runFails(t, "sign", "--key", notKey, "--tag", "v1.2.3", "--sums", sums)
-	runFails(t, "sign", "--key", key, "--tag", "v1.2.3", "--sums", filepath.Join(t.TempDir(), "absent"))
+	runFails(t, "sign", "--commit", testCommit, "--key", notKey, "--tag", "v1.2.3", "--sums", sums)
+	runFails(t, "sign", "--commit", testCommit, "--key", key, "--tag", "v1.2.3", "--sums", filepath.Join(t.TempDir(), "absent"))
 }
 
 func TestCheckKeys(t *testing.T) {
@@ -200,5 +205,227 @@ func TestUsage(t *testing.T) {
 		if !strings.Contains(got, "usage:") {
 			t.Errorf("%v: stderr = %q, want usage", args, got)
 		}
+	}
+}
+
+var testCommit = strings.Repeat("c", 40)
+
+// The real ones, before TestMain puts its own in their place.
+var realCommitOf, realRebuild = commitOf, rebuild
+
+// TestMain stands in for the build: tests sign testSums, and a real one takes
+// minutes.
+func TestMain(m *testing.M) {
+	rebuild = func(string, string) ([]byte, error) { return testSums, nil }
+	commitOf = func(string, string) (string, error) { return testCommit, nil }
+	os.Exit(m.Run())
+}
+
+// TestSignComparesWithLocalBuild: no signature unless the published sums are
+// exactly what the tag builds here.
+func TestSignComparesWithLocalBuild(t *testing.T) {
+	key, _ := newKey(t)
+	a, b := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	old := rebuild
+	t.Cleanup(func() { rebuild = old })
+	rebuild = func(string, string) ([]byte, error) { return []byte(a + "  linux\n" + b + "  darwin\n"), nil }
+	try := func(body string, run func(*testing.T, ...string) string, extra ...string) string {
+		return run(t, append([]string{"sign", "--commit", testCommit, "--key", key, "--tag", "v1.2.3", "--sums", writeFile(t, "SHA256SUMS", []byte(body))}, extra...)...)
+	}
+	try(b+"  darwin\n"+a+"  linux\n", runOK) // the order of lines means nothing
+	for body, want := range map[string]string{
+		a + "  linux\n" + a + "  darwin\n":                    "darwin is " + a,
+		a + "  linux\n":                                       "darwin is missing",
+		a + "  linux\n" + b + "  darwin\n" + b + "  extra\n":  "extra is not a release binary",
+		a + "  linux\n" + b + "  darwin\n" + b + "  darwin\n": "comes twice",
+		a + "  linux\n" + b + "  darwin\nhello\n":             "bad line",
+		"": "bad line",
+	} {
+		for _, extra := range [][]string{nil, {"--pre"}} {
+			if got := try(body, runFails, extra...); !strings.Contains(got, "not signing") || !strings.Contains(got, want) {
+				t.Errorf("%q: %q, want %q", body, got, want)
+			}
+		}
+	}
+	rebuild = func(string, string) ([]byte, error) { return nil, errors.New("no such tag") }
+	if got := try(string(testSums), runFails); !strings.Contains(got, "no such tag") {
+		t.Errorf("a build that failed: %q", got)
+	}
+}
+
+// repo is a git repository with the given files, tagged v1.2.3, and the process
+// in it.
+func repo(t *testing.T, files map[string]string) (git func(...string) string) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	git = func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "--quiet")
+	for name, body := range files {
+		os.MkdirAll(filepath.Dir(name), 0o755)
+		if err := os.WriteFile(name, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", "-A")
+	git("commit", "--quiet", "-m", "one")
+	git("tag", "v1.2.3")
+	return git
+}
+
+// TestOnlyTheNamedCommit: a tag is built only when the caller names its commit
+// and that commit is in the history checked out here.
+func TestOnlyTheNamedCommit(t *testing.T) {
+	git := repo(t, map[string]string{"a": "1"})
+	first := git("rev-parse", "HEAD")
+	git("commit", "--quiet", "--allow-empty", "-m", "two")
+	second := git("rev-parse", "HEAD")
+	if got, err := realCommitOf("v1.2.3", first); err != nil || got != first {
+		t.Fatalf("its commit named: %s, %v", got, err)
+	}
+	for _, want := range []string{"", second, first[:12], "v1.2.3"} {
+		if _, err := realCommitOf("v1.2.3", want); err == nil {
+			t.Errorf("--commit %q was taken for %s", want, first)
+		}
+	}
+	if _, err := realCommitOf("v9.9.9", first); err == nil {
+		t.Error("a tag that does not exist")
+	}
+	// A tag on a commit that never came to main.
+	git("checkout", "--quiet", "--detach", first)
+	git("commit", "--quiet", "--allow-empty", "-m", "aside")
+	aside := git("rev-parse", "HEAD")
+	git("tag", "v1.2.4")
+	git("checkout", "--quiet", "--detach", second)
+	if _, err := realCommitOf("v1.2.4", aside); err == nil || !strings.Contains(err.Error(), "history") {
+		t.Errorf("a commit from elsewhere: %v", err)
+	}
+}
+
+// TestBuildCannotReachTheKey runs release scripts that look for the key, a home
+// directory and the network, or lead out of the sandbox, as a hostile tag could.
+func TestBuildCannotReachTheKey(t *testing.T) {
+	if exec.Command("bwrap", "--unshare-all", "--ro-bind", "/", "/", "true").Run() != nil {
+		t.Skip("no bubblewrap here")
+	}
+	key, _ := newKey(t)
+	goVer := strings.TrimPrefix(runtime.Version(), "go")
+	build := func(t *testing.T, script string) ([]byte, error) {
+		git := repo(t, map[string]string{
+			"go.mod":             "module example.com/x\n\ngo " + goVer + "\n",
+			"scripts/release.sh": "mkdir dist\nfor f in " + strings.Join(releaseBinaries, " ") + "; do echo $f > dist/$f; done\n" + script + "\ntrue\n",
+		})
+		return realRebuild("v1.2.3", git("rev-parse", "HEAD"))
+	}
+	t.Run("looks around", func(t *testing.T) {
+		t.Setenv("SIGN_TEST_SECRET", "x")
+		got, err := build(t, `{ cat "`+key+`" 2>/dev/null && echo KEY
+  ls /home; ls /root 2>/dev/null; ls "/proc/`+strconv.Itoa(os.Getpid())+`/root" 2>/dev/null
+  env | grep SIGN_TEST
+  (exec 3<>/dev/tcp/1.1.1.1/53) 2>/dev/null && echo NETWORK
+  go version | grep -c "go`+goVer+`"
+} > dist/bitllm-linux-amd64`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := fmt.Sprintf("%x  bitllm-linux-amd64\n", sha256.Sum256([]byte("build\n1\n"))); !strings.Contains(string(got), want) {
+			t.Fatalf("the build saw more than its source and Go:\n%s", got)
+		}
+	})
+	t.Run("its own sums count for nothing", func(t *testing.T) {
+		got, err := build(t, `echo "`+strings.Repeat("a", 64)+`  bitllm-linux-amd64" > dist/SHA256SUMS`)
+		if err != nil || strings.Contains(string(got), "aaaa") || strings.Count(string(got), "\n") != len(releaseBinaries) {
+			t.Fatalf("%v:\n%s", err, got)
+		}
+	})
+	secret, _ := os.ReadFile(key)
+	for name, script := range map[string]string{
+		"a link to the key":    `ln -sf "` + key + `" dist/bitllm-linux-amd64`,
+		"dist is a link":       `rm -r dist; ln -s "` + filepath.Dir(key) + `" dist`,
+		"a binary is missing":  `rm dist/bitllm-linux-arm64`,
+		"a binary is a device": `rm dist/bitllm-linux-arm64; mkfifo dist/bitllm-linux-arm64`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := build(t, script)
+			if err == nil || !strings.Contains(err.Error(), "the build left no") || strings.Contains(err.Error()+string(got), strings.TrimSpace(string(secret))) {
+				t.Fatalf("%v:\n%s", err, got)
+			}
+		})
+	}
+}
+
+// TestSignKeepsItsOpenFiles: a build cannot read what the signer was started
+// with open, be it the key or the directory it is in.
+func TestSignKeepsItsOpenFiles(t *testing.T) {
+	if exec.Command("bwrap", "--unshare-all", "--ro-bind", "/", "/", "true").Run() != nil {
+		t.Skip("no bubblewrap here")
+	}
+	key, _ := newKey(t)
+	git := repo(t, map[string]string{
+		"go.mod": "module example.com/x\n\ngo " + strings.TrimPrefix(runtime.Version(), "go") + "\n",
+		"scripts/release.sh": "mkdir dist\nfor f in " + strings.Join(releaseBinaries, " ") + `; do echo $f > dist/$f; done
+for fd in /proc/$$/fd/*; do
+  case ${fd##*/} in 0|1|2|255) continue ;; esac
+  [ -p $fd ] && continue # bash's own copy of its output
+  cat $fd $fd/` + filepath.Base(key) + ` 2>/dev/null
+done >> dist/bitllm-linux-amd64
+true
+`,
+	})
+	var want strings.Builder
+	for _, name := range releaseBinaries {
+		fmt.Fprintf(&want, "%x  %s\n", sha256.Sum256([]byte(name+"\n")), name)
+	}
+	sums := writeFile(t, "SHA256SUMS", []byte(want.String()))
+	// The shell opens the files the way a caller would leave them open, and no
+	// Go code marks them close-on-exec.
+	cmd := exec.Command("bash", "-c", `exec 7<"$1" 8<"$(dirname "$1")"; exec "$2" -test.run='^TestSignHelper$'`, "bash", key, os.Args[0])
+	cmd.Env = append(os.Environ(), "SIGN_HELPER="+strings.Join([]string{"sign", "--commit", git("rev-parse", "HEAD"), "--key", key, "--tag", "v1.2.3", "--sums", sums}, "\n"))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
+// TestSignHelper is the signer as a process of its own.
+func TestSignHelper(t *testing.T) {
+	args := os.Getenv("SIGN_HELPER")
+	if args == "" {
+		t.Skip("run by TestSignKeepsItsOpenFiles")
+	}
+	rebuild, commitOf = realRebuild, realCommitOf
+	runOK(t, strings.Split(args, "\n")...)
+}
+
+// TestNoLinksInTheCommit: go.sum as a link would have the go command write
+// outside the checkout.
+func TestNoLinksInTheCommit(t *testing.T) {
+	outside := writeFile(t, "outside", []byte("mine\n"))
+	git := repo(t, map[string]string{"go.mod": "module example.com/x\n\ngo " + strings.TrimPrefix(runtime.Version(), "go") + "\n", "sub/a": "1"})
+	if err := noLinks(".", git("rev-parse", "HEAD")); err != nil {
+		t.Fatalf("a commit without links: %v", err)
+	}
+	for _, name := range []string{"go.sum", "sub/a link"} {
+		if err := os.Symlink(outside, name); err != nil {
+			t.Skip(err)
+		}
+		git("add", "-A")
+		git("commit", "--quiet", "-m", "link")
+		git("tag", "--force", "v1.2.3")
+		if err := noLinks(".", git("rev-parse", "HEAD")); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: %v", name, err)
+		}
+		if runtime.GOOS == "linux" && exec.Command("bwrap", "--version").Run() == nil {
+			if _, err := realRebuild("v1.2.3", git("rev-parse", "HEAD")); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+				t.Errorf("%s: built anyway: %v", name, err)
+			}
+		}
+		git("rm", "--quiet", name)
 	}
 }

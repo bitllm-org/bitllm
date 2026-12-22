@@ -11,7 +11,14 @@ func (n *Node) wireState() {
 	n.claims.SetSelf(n.host.ID().String())
 	if n.members.Enabled() {
 		n.claims.SetMembership(func(owner string) bool { return n.memberSet().Member[owner] })
+		n.receipts.SetMembership(n.ofMember)
 	}
+}
+
+// ofMember reports whether a node belongs to a member, by its signed claim.
+func (n *Node) ofMember(node string) bool {
+	c, ok := n.claims.Get(node)
+	return ok && n.memberSet().Member[c.Owner]
 }
 
 // flushState writes every store's pending changes now, for a clean shutdown.

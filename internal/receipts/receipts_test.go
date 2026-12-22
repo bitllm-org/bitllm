@@ -1,6 +1,7 @@
 package receipts
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -102,5 +103,69 @@ func TestReceiptPseudonym(t *testing.T) {
 	k, _ := Key(other, s1, now)
 	if p, _ := peer.IDFromPrivateKey(k); p == id(s1, now) {
 		t.Fatal("a new seed kept the old pseudonym")
+	}
+}
+
+// TestStrangersCannotCrowdOutMembers: receipts from throwaway servers use up
+// neither the gossip rate nor the server table for servers of members, and this
+// node's own receipts always pass its own validator.
+func TestStrangersCannotCrowdOutMembers(t *testing.T) {
+	ck, cid := newKey(t)
+	now := time.Now()
+	mk := func(sk crypto.PrivKey, sid string) (peer.ID, *SignedReceipt) {
+		sr := forge(t, ck, sk, Receipt{Job: "j", Model: "m", Client: cid, Server: sid, Prompt: 4, Completion: 1, Credits: 2, TS: now.Unix()})
+		id, _ := peer.Decode(sid)
+		return id, &sr
+	}
+	mkey, member := newKey(t)
+	skey, stranger := newKey(t)
+	own, ownID := newKey(t)
+	rs := &Receipts{seen: map[jobKey]struct{}{}, servers: map[string]*serverStats{}, proven: map[string]int64{}}
+	rs.self, _ = peer.Decode(ownID)
+	rs.SetMembership(func(s string) bool { return s == member })
+
+	full := func() { // the strangers' share of this minute is gone
+		rs.rate.minute, rs.rate.per = time.Now().Unix()/60, map[string]int{}
+		rs.rate.total = map[bool]int{false: receiptPerMinute}
+	}
+	full()
+	if rs.AcceptGossip(mk(skey, stranger)) && rs.rate.total[false] > 1 { // 1: the minute rolled over
+		t.Fatal("a stranger got past the full rate")
+	}
+	full()
+	if !rs.AcceptGossip(mk(mkey, member)) {
+		t.Fatal("strangers used up the rate for a member")
+	}
+	full()
+	if !rs.AcceptGossip(mk(own, ownID)) {
+		t.Fatal("strangers used up the rate for this node's own receipts")
+	}
+
+	for i := range maxServers - memberServers {
+		rs.servers[strconv.Itoa(i)] = &serverStats{}
+	}
+	if _, sr := mk(skey, stranger); rs.Add(*sr) {
+		t.Fatal("a stranger got into the part of the table kept for members")
+	}
+	if _, sr := mk(mkey, member); !rs.Add(*sr) {
+		t.Fatal("strangers filled the table for a member")
+	}
+}
+
+// TestCopiedJobID: a receipt that reuses another server's job id does not keep
+// the real one out.
+func TestCopiedJobID(t *testing.T) {
+	rs := openStore(t, storePath(t))
+	cl, honest, copycat := newParty(t), newParty(t), newParty(t)
+	now := time.Now().Unix()
+	real := receipt(t, cl, honest, now, 1)
+	r := real.Receipt
+	r.Server = copycat.id
+	fake := forge(t, cl.k, copycat.k, r)
+	if !rs.Add(fake) || !rs.Add(real) {
+		t.Fatal("the copy kept the real receipt out")
+	}
+	if rs.Add(real) {
+		t.Fatal("the same receipt counted twice")
 	}
 }

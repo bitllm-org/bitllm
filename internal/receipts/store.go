@@ -11,6 +11,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -41,6 +42,8 @@ const (
 	// keep their records and a new one is refused, so nobody's "has ever served"
 	// can be pushed out by keys that cost nothing.
 	maxServers = 50_000
+	// memberServers of them are for servers of members only.
+	memberServers = 10_000
 	// maxStored bounds the receipts held for dedupe. Past it, only a receipt that
 	// is a server's new earliest is stored.
 	maxStored = 4_000_000
@@ -51,8 +54,9 @@ const (
 // jobKey is a job id as dedupe remembers it, shorter than the id a signer chose.
 type jobKey [16]byte
 
-func keyOf(job string) jobKey {
-	h := sha256.Sum256([]byte(job))
+// keyOf covers the server too: a job id is only unique to the server that signed it.
+func keyOf(r *Receipt) jobKey {
+	h := sha256.Sum256([]byte(r.Server + "\x00" + r.Job))
 	return jobKey(h[:16])
 }
 
@@ -106,7 +110,8 @@ type Receipts struct {
 	key     crypto.PrivKey
 	self    peer.ID
 	seed    []byte
-	mine    map[mineKey]string // our pseudonyms, see isOurs
+	mine    map[mineKey]string       // our pseudonyms, see isOurs
+	member  func(server string) bool // see SetMembership
 
 	verified atomic.Int64 // signature checks Add has run
 }
@@ -257,7 +262,7 @@ func (rs *Receipts) load(now time.Time) (drop []int64, dead, lines int) {
 				drop = append(drop, l.off)
 				continue
 			}
-			k := keyOf(l.sr.Receipt.Job)
+			k := keyOf(&l.sr.Receipt)
 			_, liveDup := rs.seen[k]
 			_, deadDup := deadSeen[k]
 			if liveDup || deadDup {
@@ -453,7 +458,7 @@ func (rs *Receipts) compact(now time.Time, drop []int64) error {
 // dedupe comes first because a sync delivers mostly what we already have, and
 // the signatures are the expensive part.
 func (rs *Receipts) Add(sr SignedReceipt) bool {
-	k := keyOf(sr.Receipt.Job)
+	k := keyOf(&sr.Receipt)
 	rs.mu.Lock()
 	_, dup := rs.seen[k]
 	rs.mu.Unlock()
@@ -472,6 +477,10 @@ func (rs *Receipts) Add(sr SignedReceipt) bool {
 	r := &sr.Receipt
 	now := time.Now()
 	cutoff := now.Add(-Retention).Unix()
+	room := maxServers
+	if rs.member != nil && !rs.ofMember(r.Server) {
+		room -= memberServers
+	}
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if _, dup := rs.seen[k]; dup {
@@ -480,7 +489,7 @@ func (rs *Receipts) Add(sr SignedReceipt) bool {
 	rs.noteOurs(r, now)
 	st := rs.servers[r.Server]
 	switch {
-	case st == nil && len(rs.servers) >= maxServers:
+	case st == nil && len(rs.servers) >= room:
 		return false
 	case st == nil || r.TS < st.first: // a server's new earliest is always kept
 	case r.TS < cutoff && r.TS <= st.through:
@@ -730,13 +739,16 @@ func (rs *Receipts) End() (cursor int64, id string) {
 
 // StreamRecent sends what the unversioned sync sends: each server's earliest
 // receipt, which keeps "has ever served" whole, then the last recent lines.
+// Members' servers come first: who is a member the reader learns only once it has
+// read everything, and until then it has room for so many servers and no more.
 func (rs *Receipts) StreamRecent(recent int, budget int64, emit func(line []byte) error) error {
 	rs.mu.Lock()
 	size := rs.size
 	firsts := make(map[int64]int32, len(rs.servers))
-	for _, st := range rs.servers {
+	servers := make(map[int64]string, len(rs.servers))
+	for id, st := range rs.servers {
 		if st.firstLen > 0 {
-			firsts[st.firstOff] = st.firstLen
+			firsts[st.firstOff], servers[st.firstOff] = st.firstLen, id
 		}
 	}
 	rs.mu.Unlock()
@@ -748,12 +760,17 @@ func (rs *Receipts) StreamRecent(recent int, budget int64, emit func(line []byte
 		return err
 	}
 	defer f.Close()
-	offs := make([]int64, 0, len(firsts))
-	for off := range firsts {
-		offs = append(offs, off)
+	var offs, strangers []int64
+	for off, id := range servers {
+		if rs.ofMember(id) {
+			offs = append(offs, off)
+		} else {
+			strangers = append(strangers, off)
+		}
 	}
-	sort.Slice(offs, func(a, b int) bool { return offs[a] < offs[b] })
-	for _, off := range offs {
+	slices.Sort(offs)
+	slices.Sort(strangers)
+	for _, off := range append(offs, strangers...) {
 		n := firsts[off]
 		if int64(n) > budget {
 			return nil

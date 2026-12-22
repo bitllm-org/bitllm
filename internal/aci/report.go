@@ -84,12 +84,19 @@ func (v *Verified) E2EE() string {
 // RTMR2) and the application compose measured into RTMR3. RTMR0 carries the
 // VM's CPU and memory layout, which differ between replicas, so it is not
 // pinned.
+//
+// AppID and KeyProvider are the dstack app and the KMS the TEE got its keys
+// from, both measured into RTMR3. They say whose deployment
+// a build is. A --tee-policy file may leave them out;
+// they are then not checked.
 type Measurements struct {
 	Name        string `json:"name,omitempty"` // for error messages
 	MRTD        string `json:"mrtd"`
 	RTMR1       string `json:"rtmr1"`
 	RTMR2       string `json:"rtmr2"`
 	ComposeHash string `json:"compose_hash"`
+	AppID       string `json:"app_id,omitempty"`       // hex
+	KeyProvider string `json:"key_provider,omitempty"` // the event payload as is, e.g. {"name":"kms","id":"…"}
 }
 
 // Policy lists the builds a client accepts: the reviewed builds in Accept,
@@ -109,11 +116,12 @@ const (
 )
 
 // ParsePolicy reads a policy file: {"accept": [{"name", "mrtd", "rtmr1",
-// "rtmr2", "compose_hash"}, ...]}, the measurements in hex as Verify reports
+// "rtmr2", "compose_hash", "app_id", "key_provider"}, ...]}, the measurements in hex as Verify reports
 // them for a build it does not know. The file decides what a client seals
 // prompts to, and a person reads it to decide whether to use it, so it has one
 // reading only: member names are exact, none comes twice, none is unknown,
-// every value is there at its full length, and nothing follows the policy.
+// every value is there at its full length (app_id and key_provider may be left
+// out), and nothing follows the policy.
 func ParsePolicy(b []byte) (Policy, error) {
 	if len(b) > MaxPolicyBytes {
 		return Policy{}, fmt.Errorf("aci: bad policy: over %d bytes", MaxPolicyBytes)
@@ -146,6 +154,10 @@ func ParsePolicy(b []byte) (Policy, error) {
 					into = &m.RTMR2
 				case "compose_hash":
 					into = &m.ComposeHash
+				case "app_id":
+					into = &m.AppID
+				case "key_provider":
+					into = &m.KeyProvider
 				default:
 					return fmt.Errorf("build %d: unknown member %q", n, key)
 				}
@@ -153,6 +165,9 @@ func ParsePolicy(b []byte) (Policy, error) {
 				v, ok := t.(string)
 				if err != nil || !ok {
 					return fmt.Errorf("build %d: %s must be a string", n, key)
+				}
+				if v == "" && (key == "app_id" || key == "key_provider") {
+					return fmt.Errorf("build %d: %s is empty; leave it out to accept any", n, key)
 				}
 				*into = v
 				return nil
@@ -167,6 +182,12 @@ func ParsePolicy(b []byte) (Policy, error) {
 				*f.v = strings.ToLower(trim0x(*f.v))
 				if raw, err := hex.DecodeString(*f.v); err != nil || len(raw) != f.bytes {
 					return fmt.Errorf("build %d: %s must be %d bytes in hex", n, f.name, f.bytes)
+				}
+			}
+			if m.AppID != "" {
+				m.AppID = strings.ToLower(trim0x(m.AppID))
+				if raw, err := hex.DecodeString(m.AppID); err != nil || len(raw) != 20 {
+					return fmt.Errorf("build %d: app_id must be 20 bytes in hex", n)
 				}
 			}
 			if len(m.Name) > 200 {
@@ -292,6 +313,9 @@ func Verify(raw []byte, nonce string, now time.Time, pol Policy) (*Verified, err
 	if err := verifyQuote(q, opts); err != nil {
 		return nil, fmt.Errorf("aci: quote does not verify: %w", err)
 	}
+	if err := checkQE(q); err != nil {
+		return nil, err
+	}
 	body := q.GetTdQuoteBody()
 	want := make([]byte, 64)
 	copy(want, rd[:])
@@ -322,6 +346,8 @@ func Verify(raw []byte, nonce string, now time.Time, pol Policy) (*Verified, err
 		RTMR1:       hex.EncodeToString(rtmrs[1]),
 		RTMR2:       hex.EncodeToString(rtmrs[2]),
 		ComposeHash: compose,
+		AppID:       ev.appID,
+		KeyProvider: ev.keyProvider,
 	}
 	trust, app := TrustReviewed, ""
 	if !pol.accepts(got) {
@@ -426,7 +452,8 @@ func checkTDAttributes(attrs []byte) error {
 
 func (p Policy) accepts(m Measurements) bool {
 	for _, a := range p.Accept {
-		if a.MRTD == m.MRTD && a.RTMR1 == m.RTMR1 && a.RTMR2 == m.RTMR2 && a.ComposeHash == m.ComposeHash {
+		if a.MRTD == m.MRTD && a.RTMR1 == m.RTMR1 && a.RTMR2 == m.RTMR2 && a.ComposeHash == m.ComposeHash &&
+			(a.AppID == "" || a.AppID == m.AppID) && (a.KeyProvider == "" || a.KeyProvider == m.KeyProvider) {
 			return true
 		}
 	}
@@ -494,8 +521,7 @@ func replayRTMR3(log string, want []byte) (rtmr3, error) {
 		case "app-id":
 			out.appID = hex.EncodeToString(payload)
 		case "key-provider":
-			// Matched byte for byte against an App's KMS; a report without
-			// one is still checked against the reviewed list.
+			// Matched byte for byte, against the reviewed list and an App's KMS.
 			out.keyProvider = string(payload)
 		}
 	}
