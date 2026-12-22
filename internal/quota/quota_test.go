@@ -3,6 +3,7 @@ package quota
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -218,19 +219,19 @@ func TestSettleClampsReservationAndRolls(t *testing.T) {
 		t.Fatalf("room = %d, want 85", got)
 	}
 
-	// Settling on a later day drops the earlier day's counts, reservation
-	// included, and charges only the new day.
+	// Settling on a later day drops the earlier day's counts, gives
+	// back the reservation, and charges only the new day.
 	tomorrow := now.Add(24 * time.Hour)
 	q.Settle("alice", 40, 7, tomorrow)
 	if got := q.Used("alice", tomorrow); got != 7 {
 		t.Fatalf("used tomorrow = %d, want 7", got)
 	}
 	if got := q.Room("alice", 100, tomorrow); got != 93 {
-		t.Fatalf("room tomorrow = %d, want 93 (reservation rolled away)", got)
+		t.Fatalf("room tomorrow = %d, want 93 (reservation given back)", got)
 	}
 }
 
-func TestRolloverDropsReservations(t *testing.T) {
+func TestRolloverKeepsReservations(t *testing.T) {
 	q := Open(t.TempDir() + "/quota.json")
 	now := time.Now()
 	q.Take("alice", 60, 100, now)
@@ -239,15 +240,15 @@ func TestRolloverDropsReservations(t *testing.T) {
 		t.Fatalf("room = %d, want 20", got)
 	}
 	tomorrow := now.Add(24 * time.Hour)
-	if got := q.Room("alice", 100, tomorrow); got != 100 {
-		t.Fatalf("room tomorrow = %d, want 100", got)
+	if got := q.Room("alice", 100, tomorrow); got != 40 {
+		t.Fatalf("room tomorrow = %d, want 100 less the 60 still reserved", got)
 	}
 	if got := q.Used("alice", tomorrow); got != 0 {
 		t.Fatalf("used tomorrow = %d, want 0", got)
 	}
-	// Asking about the old day again rolls back to it, still with nothing kept.
-	if got := q.Room("alice", 100, now); got != 100 {
-		t.Fatalf("room on old day after roll = %d, want 100", got)
+	// Asking about the old day again rolls back to it, without what was used.
+	if got := q.Room("alice", 100, now); got != 40 {
+		t.Fatalf("room on old day after roll = %d, want 40", got)
 	}
 	if got := q.Used("alice", now); got != 0 {
 		t.Fatalf("used on old day after roll = %d, want 0", got)
@@ -333,5 +334,26 @@ func TestFlushErrorKeepsChangesForRetry(t *testing.T) {
 	}
 	if got := Open(path).Used("alice", now); got != 5 {
 		t.Fatalf("after reload: used = %d, want 5", got)
+	}
+}
+
+// A job that runs over midnight gives back its own reservation, not one that a
+// job of the new day holds.
+func TestReservationOverMidnight(t *testing.T) {
+	q := Open(filepath.Join(t.TempDir(), "quota.json"))
+	defer q.Close()
+	eve := time.Date(2026, 12, 21, 23, 59, 0, 0, time.UTC)
+	day := eve.Add(2 * time.Minute)
+	q.Take("a", 60, 100, eve)
+	if got, ok := q.Take("a", 30, 100, day); !ok || got != 30 {
+		t.Fatalf("took %d, %v on the new day", got, ok)
+	}
+	q.Settle("a", 60, 10, day) // the old job ends
+	if room := q.Room("a", 100, day); room != 60 {
+		t.Fatalf("room %d, want 100 less 10 used and 30 still reserved", room)
+	}
+	q.Drop("a", 30, day)
+	if len(q.reserved) != 0 {
+		t.Fatalf("left over: %v", q.reserved)
 	}
 }

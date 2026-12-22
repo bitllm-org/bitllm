@@ -64,9 +64,18 @@ func (q *Store) Flush() error { return q.save.Flush() }
 // Close flushes and stops scheduling writes.
 func (q *Store) Close() error { return q.save.Close() }
 
+// roll starts a new day. Reservations stay: their jobs still run, and what they
+// use counts on the day they end.
 func (q *Store) roll(now time.Time) {
 	if d := utcDay(now); d != q.day {
-		q.day, q.used, q.reserved = d, map[string]int64{}, map[string]int64{}
+		q.day, q.used = d, map[string]int64{}
+	}
+}
+
+// release gives back a reservation. Requires q.mu.
+func (q *Store) release(key string, reserved int64) {
+	if q.reserved[key] -= reserved; q.reserved[key] <= 0 {
+		delete(q.reserved, key)
 	}
 }
 
@@ -117,7 +126,7 @@ func (q *Store) Drop(key string, reserved int64, now time.Time) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.roll(now)
-	q.reserved[key] = max(q.reserved[key]-reserved, 0)
+	q.release(key, reserved)
 }
 
 // Add charges credits to key without a reservation, for a job that took no
@@ -134,7 +143,7 @@ func (q *Store) Settle(key string, reserved, credits int64, now time.Time) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.roll(now)
-	q.reserved[key] = max(q.reserved[key]-reserved, 0)
+	q.release(key, reserved)
 	q.used[key] += credits
 	q.save.Mark()
 }
