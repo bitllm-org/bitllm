@@ -44,7 +44,9 @@ func (n *Node) handleReceipt(s network.Stream) {
 	n.recordPeerBinding(sr, s.Conn().RemotePeer(), s.Conn().RemoteMultiaddr().String())
 	n.receipts.Add(sr)
 	b, _ := json.Marshal(sr)
-	n.receiptTop.Publish(context.Background(), b)
+	if err := n.receiptTop.Publish(context.Background(), b); err != nil {
+		log.Printf("publish receipt %s: %v (other nodes will not count this job)", sr.Receipt.Job, err)
+	}
 	s.Write([]byte("ok\n"))
 }
 

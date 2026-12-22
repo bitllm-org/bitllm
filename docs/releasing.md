@@ -34,14 +34,24 @@ not replace it.
 
 ### 2. Sign
 
-On the machine that holds your key, in a checkout of the tag:
+On the machine that holds your key, on an up-to-date `main` whose changes since the last release you
+have reviewed. Not in a checkout of the tag: `go run` would then run the tag's own signer next to your
+key, and the tag is what is being checked. Take the commit from that `main` (`git log`), not from the
+tag:
 
 ```sh
 gh release download vX.Y.Z --pattern SHA256SUMS
-go run ./scripts/sign sign --pre --key /path/to/key --tag vX.Y.Z --sums SHA256SUMS > SHA256SUMS.sig
+go run ./scripts/sign sign --pre --key /path/to/key --tag vX.Y.Z --commit COMMIT --sums SHA256SUMS > SHA256SUMS.sig
 go run ./scripts/sign verify --pre --tag vX.Y.Z --sums SHA256SUMS --sig SHA256SUMS.sig
 gh release upload vX.Y.Z SHA256SUMS.sig
 ```
+
+`sign` first builds all four binaries from the tag and compares each hash with `SHA256SUMS`. It
+takes a minute or two. If one differs it names the binary and signs nothing: stop, and find out who
+built the published one from what. The tag must be the full commit you name, in the history of
+your checkout. The build runs in a [bubblewrap](https://github.com/containers/bubblewrap)
+sandbox with no network, no home directory and so no key, which means signing needs Linux and
+`bwrap`.
 
 `--pre` signs for testing only. `bitllm update --tag` installs such a release,
 auto-update never does (nodes report `signature: prerelease`), so a build that
@@ -97,7 +107,7 @@ soon as the release is promoted. For `seed1` and v0.5.0, see
 Only now sign it as a release, adding a line to the same file:
 
 ```sh
-go run ./scripts/sign sign --key /path/to/key --tag vX.Y.Z --sums SHA256SUMS >> SHA256SUMS.sig
+go run ./scripts/sign sign --key /path/to/key --tag vX.Y.Z --commit COMMIT --sums SHA256SUMS >> SHA256SUMS.sig
 go run ./scripts/sign verify --tag vX.Y.Z --sums SHA256SUMS --sig SHA256SUMS.sig
 gh release upload --clobber vX.Y.Z SHA256SUMS.sig
 gh release edit vX.Y.Z --prerelease=false --latest

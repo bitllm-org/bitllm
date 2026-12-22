@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"strings"
 	"sync"
@@ -22,11 +23,16 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2pproto "github.com/libp2p/go-libp2p/core/protocol"
+	ma "github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 )
 
 // Limits on serving a sync, which any peer may ask for.
 const (
 	syncMaxActive    = 4                // syncs served at once
+	syncMembersOnly  = 1                // of them kept for nodes of members
+	syncPerAddr      = 1                // at once per public IPv4 address or IPv6 /64
+	syncMinRate      = 16 << 10         // bytes/s a peer must read on average, past the first syncWriteStall
 	syncPeerEvery    = time.Minute      // per peer, unless the last answer said more
 	syncWriteStall   = 30 * time.Second // a peer must keep reading
 	syncMaxDuration  = 5 * time.Minute  // and finish: a slow reader may not keep a slot
@@ -101,7 +107,7 @@ func (n *Node) syncWants(p peer.ID, req syncRequest) (cursorID string, recent in
 // syncGate decides whether a peer's sync may run now.
 type syncGate struct {
 	mu     sync.Mutex
-	active map[peer.ID]bool
+	active map[peer.ID]syncSlot
 	last   map[peer.ID]syncVisit
 
 	// Tests lower these. Zero means the constant above.
@@ -111,16 +117,24 @@ type syncGate struct {
 	maxReceipts int
 }
 
+// syncSlot is who holds one of the slots. addr is empty for a peer whose address
+// says nothing about who it is: a local one, or one behind a tunnel.
+type syncSlot struct {
+	addr   string
+	member bool // the limits on strangers do not apply
+	open   bool // the network has no members, so no slot is kept for them
+}
+
 type syncVisit struct {
 	at   time.Time
 	more bool
 }
 
-func (g *syncGate) enter(p peer.ID, now time.Time) bool {
+func (g *syncGate) enter(p peer.ID, slot syncSlot, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.active == nil {
-		g.active, g.last = map[peer.ID]bool{}, map[peer.ID]syncVisit{}
+		g.active, g.last = map[peer.ID]syncSlot{}, map[peer.ID]syncVisit{}
 	}
 	busy, every := g.maxBusy, g.every
 	if busy == 0 {
@@ -129,7 +143,21 @@ func (g *syncGate) enter(p peer.ID, now time.Time) bool {
 	if every == 0 {
 		every = syncPeerEvery
 	}
-	if g.active[p] || len(g.active) >= busy {
+	if _, ok := g.active[p]; ok || len(g.active) >= busy {
+		return false
+	}
+	strangers, here := 0, 0
+	for _, s := range g.active {
+		if s.member {
+			continue
+		}
+		strangers++
+		if slot.addr != "" && s.addr == slot.addr {
+			here++
+		}
+	}
+	// A member may share its address with a stranger, behind one NAT or VPN.
+	if !slot.member && (here >= syncPerAddr || !slot.open && busy > syncMembersOnly && strangers >= busy-syncMembersOnly) {
 		return false
 	}
 	if v, ok := g.last[p]; ok && !v.more && now.Sub(v.at) < every {
@@ -141,11 +169,12 @@ func (g *syncGate) enter(p peer.ID, now time.Time) bool {
 				delete(g.last, q)
 			}
 		}
-		if len(g.last) >= syncGatePeers {
+		// Members are few enough to remember them all.
+		if !slot.member && len(g.last) >= syncGatePeers {
 			return false
 		}
 	}
-	g.active[p] = true
+	g.active[p] = slot
 	g.last[p] = syncVisit{at: now}
 	return true
 }
@@ -167,20 +196,48 @@ func (g *syncGate) leave(p peer.ID, more bool) {
 	}
 }
 
+// syncAddr is the address a peer's syncs are counted under. An IPv6 host has a
+// whole /64 to itself. Through a relay only the relay's address shows, which is
+// no peer's own.
+func syncAddr(a ma.Multiaddr) string {
+	if _, err := a.ValueForProtocol(ma.P_CIRCUIT); err == nil || !manet.IsPublicAddr(a) {
+		return ""
+	}
+	ip, err := manet.ToIP(a)
+	if err != nil {
+		return ""
+	}
+	if ip.To4() == nil {
+		ip = ip.Mask(net.CIDRMask(64, 128))
+	}
+	return ip.String()
+}
+
 // syncWriter writes to a sync stream with a rolling deadline: each piece has its
-// own, so what counts is that the peer keeps reading.
+// own, so the peer must keep reading, and at syncMinRate overall.
 type syncWriter struct {
 	s     network.Stream
 	stall time.Duration
+	start time.Time
+	sent  int64
 }
 
-func (w syncWriter) Write(p []byte) (int, error) {
+func (w *syncWriter) deadline(now time.Time) time.Time {
+	d := now.Add(w.stall)
+	if all := w.start.Add(w.stall + time.Duration(w.sent)*time.Second/syncMinRate); all.Before(d) {
+		return all
+	}
+	return d
+}
+
+func (w *syncWriter) Write(p []byte) (int, error) {
 	written := 0
 	for len(p) > 0 {
 		chunk := p[:min(len(p), 64<<10)]
-		w.s.SetWriteDeadline(time.Now().Add(w.stall))
+		w.s.SetWriteDeadline(w.deadline(time.Now()))
 		n, err := w.s.Write(chunk)
 		written += n
+		w.sent += int64(n)
 		if err != nil {
 			return written, err
 		}
@@ -212,7 +269,11 @@ func (n *Node) memberLines() []byte {
 func (n *Node) serveSync(s network.Stream, respond func(w io.Writer) (more bool, err error)) {
 	defer s.Close()
 	p := s.Conn().RemotePeer()
-	if !n.syncGate.enter(p, time.Now()) {
+	if !n.syncGate.enter(p, syncSlot{
+		addr:   syncAddr(s.Conn().RemoteMultiaddr()),
+		member: n.members.Enabled() && n.ofMember(p.String()),
+		open:   !n.members.Enabled(),
+	}, time.Now()) {
 		return
 	}
 	more := false
@@ -224,7 +285,7 @@ func (n *Node) serveSync(s network.Stream, respond func(w io.Writer) (more bool,
 		stall = syncWriteStall
 	}
 	var err error
-	if more, err = respond(syncWriter{s, stall}); err != nil {
+	if more, err = respond(&syncWriter{s: s, stall: stall, start: time.Now()}); err != nil {
 		more = false
 		s.Reset()
 	}

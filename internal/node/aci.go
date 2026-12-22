@@ -167,10 +167,12 @@ var verifyReport = func(raw []byte, nonce string, pol aci.Policy) (*aci.Verified
 }
 
 // teeRecheck is how long a verified TEE key is used before a fresh report,
+// teeUnchecked how long one is whose platform Intel could not be asked about,
 // and teeRetry how long a server whose report failed is left alone.
 const (
-	teeRecheck = time.Hour
-	teeRetry   = time.Minute
+	teeRecheck   = time.Hour
+	teeUnchecked = 5 * time.Minute
+	teeRetry     = time.Minute
 )
 
 // teeKey is what the last report through one server showed: a verified key,
@@ -179,13 +181,19 @@ type teeKey struct {
 	v    *aci.Verified
 	err  error
 	when time.Time
+	p    peer.ID // the server it came through
+	bad  error   // for GET /status: its next report was refused
 }
 
 func (k teeKey) fresh(now time.Time) bool {
 	if k.err != nil {
 		return now.Sub(k.when) < teeRetry
 	}
-	return now.Before(k.v.NotAfter) && now.Sub(k.when) < teeRecheck
+	use := teeRecheck
+	if k.v.TCB != aci.TCBUpToDate {
+		use = teeUnchecked
+	}
+	return now.Before(k.v.NotAfter) && now.Sub(k.when) < use
 }
 
 // untrustedTEE is a report that arrived and did not verify, as opposed to one
@@ -248,13 +256,15 @@ func (n *Node) teeKeyOf(ctx context.Context, p peer.ID, offer string) (*aci.Veri
 				}
 			}
 		}
-		k := teeKey{v, err, now}
+		k := teeKey{v: v, err: err, when: now, p: p}
 		if len(n.teeKeys) < maxPeers {
 			n.teeKeys[p] = k
 		}
 		delete(n.teeCaps, p) // asked again with the next request, like the report
 		if err == nil {
 			n.noteTEE(offer, k)
+		} else {
+			n.refuseTEE(k)
 		}
 	}
 	n.aciMu.Unlock()
@@ -264,7 +274,7 @@ func (n *Node) teeKeyOf(ctx context.Context, p peer.ID, offer string) (*aci.Veri
 		}
 		return nil, err
 	}
-	log.Printf("verified the TEE behind %s at %s: build %s (%s), keyset %.24s…, Intel TCB %s, valid until %s", offer, p, v.RepoCommit, trustNote(v), v.Digest, tcbOr(v.TCB), v.NotAfter.Format(time.DateOnly))
+	log.Printf("%s the TEE behind %s at %s: build %s (%s), keyset %.24s…, Intel TCB %s, valid until %s", verdict(v), offer, p, v.RepoCommit, trustNote(v), v.Digest, tcbOr(v.TCB), v.NotAfter.Format(time.DateOnly))
 	return v, nil
 }
 
@@ -279,13 +289,34 @@ func (n *Node) noteTEE(offer string, k teeKey) {
 	}
 }
 
+// refuseTEE marks what GET /status shows of a server whose report was refused
+// just now: it was verified, and is not any more. The caller holds aciMu.
+func (n *Node) refuseTEE(k teeKey) {
+	for offer, last := range n.teeLast {
+		if last.p == k.p {
+			last.bad, last.when = k.err, k.when
+			n.teeLast[offer] = last
+		}
+	}
+}
+
 // teeHeader is the response header that says what an answer was sealed to.
 const teeHeader = "X-BitLLM-TEE"
 
 // teeSummary is the X-BitLLM-TEE value for an answer sealed to v.
 func teeSummary(v *aci.Verified) string {
-	return fmt.Sprintf("verified; e2ee=%s; tcb=%s; trust=%s; build=%s; compose=%s; keyset=%s; valid_until=%s",
-		v.E2EE(), tcbOr(v.TCB), trustOr(v.Trust), v.RepoCommit, v.ComposeHash, v.Digest, v.NotAfter.UTC().Format(time.RFC3339))
+	return fmt.Sprintf("%s; e2ee=%s; tcb=%s; trust=%s; build=%s; compose=%s; keyset=%s; valid_until=%s",
+		verdict(v), v.E2EE(), tcbOr(v.TCB), trustOr(v.Trust), v.RepoCommit, v.ComposeHash, v.Digest, v.NotAfter.UTC().Format(time.RFC3339))
+}
+
+// verdict is "verified" only when every check ran. With Intel out of reach the
+// quote, the build and the key are checked but not whether the platform is
+// patched and not revoked, and then it is "unverified".
+func verdict(v *aci.Verified) string {
+	if v.TCB == aci.TCBUpToDate {
+		return "verified"
+	}
+	return "unverified"
 }
 
 // trustOr names why a build was accepted. Tests build a Verified by hand and
@@ -364,8 +395,8 @@ func (n *Node) teeStatus() map[string]any {
 			delete(n.teeLast, model) // its key expired: nothing is sealed to it any more
 			continue
 		}
-		out[model] = map[string]any{
-			"verified":    true,
+		st := map[string]any{
+			"verified":    k.bad == nil && k.v.TCB == aci.TCBUpToDate,
 			"checked_at":  k.when.UTC().Format(time.RFC3339),
 			"build":       k.v.RepoCommit,
 			"compose":     k.v.ComposeHash,
@@ -375,6 +406,10 @@ func (n *Node) teeStatus() map[string]any {
 			"tcb":         tcbOr(k.v.TCB),
 			"trust":       trustOr(k.v.Trust),
 		}
+		if k.bad != nil {
+			st["refused"] = k.bad.Error()
+		}
+		out[model] = st
 	}
 	return out
 }

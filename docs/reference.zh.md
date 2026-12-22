@@ -163,12 +163,15 @@ v2.1 加密的请求中途不能改动，所以原来由服务节点对请求做
 一个节点给哪些 TEE 加密，由它自己决定。每个版本默认信任 `internal/aci/policy.go` 里列出的 TEE 版本，你可以用 `--tee-policy 文件` 再加上别的，所以一个 TEE 不需要任何人发版，信任它的人就能用：
 
 ```json
-{"accept": [{"name": "our lab's gateway", "mrtd": "…", "rtmr1": "…", "rtmr2": "…", "compose_hash": "…"}]}
+{"accept": [{"name": "our lab's gateway", "mrtd": "…", "rtmr1": "…", "rtmr2": "…", "compose_hash": "…",
+             "app_id": "…", "key_provider": "…"}]}
 ```
 
-四个值是 TEE 的度量值（十六进制）。节点遇到不接受的版本时，拒绝信息和日志的末尾就是这个版本的条目，可以直接粘贴。你的提示词会加密给你列出的任何版本，所以先读过它的哈希所对应的 compose 文件，再把它加进去。
+前四个值是 TEE 的度量值（十六进制）。`app_id` 和 `key_provider` 说明它是哪个 dstack app、密钥来自哪个 KMS。请保留这两项：同样的镜像和 compose 谁都能跑，而运行 KMS 的人能读到加密给它的内容。也可以不写，那样任何 app 和 KMS 都接受。节点遇到不接受的版本时，拒绝信息和日志的末尾就是这个版本的条目，可以直接粘贴。你的提示词会加密给你列出的任何版本，所以先读过它的哈希所对应的 compose 文件，再把它加进去。
 
 网关的运营方会不时更新版本。对 Phala 的网关（`tee.redpill.ai`），节点不必等新版本跟上：只要网关跑在版本里列出的 dstack 系统镜像上、用的是 Phala 的 KMS，并且网关的 app 合约列着它的 compose 哈希（2026-12-21 起 Phala 的合约在以太坊主网，旧的 Base 合约仍然认得），节点也接受这个版本。这份名单就是 Phala 自己的 KMS 在把密钥交给网关之前检查的那一份，名单的每次改动都是公开的链上交易。这意味着你信任的是 Phala（名单由它的多签控制）对网关运行内容的决定，而不只是 bitllm 的审核。节点通过那条链的几个公共节点读取名单，至少两个结果一致才算数。这样接受的版本，在 `X-BitLLM-TEE` 和 `GET /status` 里显示 `trust=onchain`，等某个版本审过并列入之后显示 `trust=reviewed`。如果你只想用审过的版本，加 `--tee-reviewed-only` 启动：这样每次 Phala 更新网关，tee/ 模型都会停用，直到你升级。新的 dstack 系统镜像仍然需要发版。
+
+所有检查都通过时，`X-BitLLM-TEE` 以 `verified` 开头。连不上 Intel 的服务时以 `unverified` 开头，并带 `tcb=unchecked`：证明、版本和密钥都查过了，但没能确认 Intel 仍然认可这台机器；`GET /status` 里对应 `"verified": false`。Intel 明确回答不认识的机器会被拒绝。
 
 你分享的模型留在你的机器上：网关用你自己的服务回答，免费。你的服务挂了时，网关返回 503。加 `--peer-fallback` 才会改用其他节点，那些节点能读到 prompt。
 

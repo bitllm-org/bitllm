@@ -26,6 +26,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2pproto "github.com/libp2p/go-libp2p/core/protocol"
+	ma "github.com/multiformats/go-multiaddr"
 )
 
 // signedClaim makes a claim of a new node by owner, without storing it.
@@ -525,40 +526,40 @@ func TestSyncGate(t *testing.T) {
 	var g syncGate
 	now := time.Now()
 	a, b := randomPeer(t), randomPeer(t)
-	if !g.enter(a, now) {
+	if !g.enter(a, syncSlot{open: true}, now) {
 		t.Fatal("first sync refused")
 	}
-	if g.enter(a, now) {
+	if g.enter(a, syncSlot{open: true}, now) {
 		t.Fatal("two syncs at once from one peer")
 	}
 	g.leave(a, false)
-	if g.enter(a, now.Add(59*time.Second)) {
+	if g.enter(a, syncSlot{open: true}, now.Add(59*time.Second)) {
 		t.Fatal("a second sync inside the minute")
 	}
-	if !g.enter(a, now.Add(61*time.Second)) {
+	if !g.enter(a, syncSlot{open: true}, now.Add(61*time.Second)) {
 		t.Fatal("refused after the minute")
 	}
 	g.leave(a, true) // "more": it may come straight back
 	later := now.Add(62 * time.Second)
-	if !g.enter(a, later) {
+	if !g.enter(a, syncSlot{open: true}, later) {
 		t.Fatal("continuing after more was refused")
 	}
 	g.leave(a, false)
-	if g.enter(a, later) {
+	if g.enter(a, syncSlot{open: true}, later) {
 		t.Fatal("more outlived its one continuation")
 	}
 	// Four at once, overall.
 	held := []peer.ID{randomPeer(t), randomPeer(t), randomPeer(t), randomPeer(t)}
 	for _, p := range held {
-		if !g.enter(p, later) {
+		if !g.enter(p, syncSlot{open: true}, later) {
 			t.Fatal("refused under the limit")
 		}
 	}
-	if g.enter(b, later) {
+	if g.enter(b, syncSlot{open: true}, later) {
 		t.Fatal("a fifth sync ran")
 	}
 	g.leave(held[0], false)
-	if !g.enter(b, later) {
+	if !g.enter(b, syncSlot{open: true}, later) {
 		t.Fatal("a freed slot stayed taken")
 	}
 }
@@ -569,15 +570,20 @@ func TestSyncGateIsBounded(t *testing.T) {
 	now := time.Now()
 	for range syncGatePeers {
 		p := randomPeer(t)
-		if !g.enter(p, now) {
+		if !g.enter(p, syncSlot{open: true}, now) {
 			t.Fatal("refused under the cap")
 		}
 		g.leave(p, false)
 	}
-	if g.enter(randomPeer(t), now) {
+	if g.enter(randomPeer(t), syncSlot{open: true}, now) {
 		t.Fatal("the table grew past its cap")
 	}
-	if !g.enter(randomPeer(t), now.Add(2*syncPeerEvery)) {
+	m := randomPeer(t)
+	if !g.enter(m, syncSlot{member: true}, now) {
+		t.Fatal("strangers in the table kept a member out")
+	}
+	g.leave(m, false)
+	if !g.enter(randomPeer(t), syncSlot{open: true}, now.Add(2*syncPeerEvery)) {
 		t.Fatal("expired entries were not cleared")
 	}
 	if len(g.last) > 1 {
@@ -1167,5 +1173,62 @@ func TestSyncAtScale(t *testing.T) {
 	t.Logf("re-sync: %v", again)
 	if first > 3*time.Minute || again > time.Minute {
 		t.Fatalf("too slow: first %v, again %v", first, again)
+	}
+}
+
+// TestSyncGateShares: one slot is kept for members, and one address holds one.
+func TestSyncGateShares(t *testing.T) {
+	t.Parallel()
+	var g syncGate
+	now := time.Now()
+	if !g.enter(randomPeer(t), syncSlot{addr: "192.0.2.1"}, now) {
+		t.Fatal("first sync refused")
+	}
+	if g.enter(randomPeer(t), syncSlot{addr: "192.0.2.1"}, now) {
+		t.Fatal("a second sync at once from one address")
+	}
+	// Local peers and those behind a tunnel share an address that means nothing.
+	for range syncMaxActive - syncMembersOnly - 1 {
+		if !g.enter(randomPeer(t), syncSlot{}, now) {
+			t.Fatal("refused under the limit")
+		}
+	}
+	if g.enter(randomPeer(t), syncSlot{addr: "192.0.2.2"}, now) {
+		t.Fatal("strangers took the slot kept for members")
+	}
+	if !g.enter(randomPeer(t), syncSlot{addr: "192.0.2.1", member: true}, now) { // the address a stranger syncs from
+		t.Fatal("a member found no slot")
+	}
+}
+
+func TestSyncAddr(t *testing.T) {
+	for addr, want := range map[string]string{
+		"/ip4/8.8.8.8/tcp/4001":   "8.8.8.8",
+		"/ip4/127.0.0.1/tcp/4001": "",
+		"/ip4/8.8.8.8/tcp/4001/p2p/12D3KooWBoKcjeyjNauJu3e35g88n5puGYBjnUkn6mRvYktWpy76/p2p-circuit": "",
+		"/ip4/192.168.1.2/udp/4001/quic-v1":           "",
+		"/ip6/2600:1f18:1:2:3:4:5:6/udp/4001/quic-v1": "2600:1f18:1:2::",
+	} {
+		if got := syncAddr(ma.StringCast(addr)); got != want {
+			t.Errorf("%s: %q, want %q", addr, got, want)
+		}
+	}
+}
+
+// TestSyncWriterRate: a peer that takes a little now and then cannot hold a slot
+// for as long as it likes.
+func TestSyncWriterRate(t *testing.T) {
+	start := time.Now()
+	w := syncWriter{stall: 30 * time.Second, start: start}
+	if d := w.deadline(start); !d.Equal(start.Add(30 * time.Second)) {
+		t.Fatalf("first write gets %v", d.Sub(start))
+	}
+	w.sent = 64 << 10 // one piece in 25 s
+	if d := w.deadline(start.Add(25 * time.Second)); !d.Equal(start.Add(34 * time.Second)) {
+		t.Fatalf("a slow reader gets until %v", d.Sub(start))
+	}
+	w.sent = 64 << 20
+	if d := w.deadline(start.Add(25 * time.Second)); !d.Equal(start.Add(55 * time.Second)) {
+		t.Fatalf("a good reader gets until %v", d.Sub(start))
 	}
 }

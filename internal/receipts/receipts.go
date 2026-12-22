@@ -94,37 +94,48 @@ type ServerCredits struct {
 const (
 	receiptMaxAge    = time.Hour
 	receiptPerServer = 120 // per minute
-	receiptPerMinute = 600 // per minute, all servers together
+	receiptPerMinute = 600 // per minute, all servers of members together, and all others together
 )
 
 type gossipRate struct {
 	mu     sync.Mutex
 	minute int64
-	total  int
+	total  map[bool]int // by whether the server belongs to a member
 	per    map[string]int
 }
 
-func (g *gossipRate) allow(server string, now time.Time) bool {
+func (g *gossipRate) allow(server string, member bool, now time.Time) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if m := now.Unix() / 60; m != g.minute {
-		g.minute, g.total, g.per = m, 0, map[string]int{}
+		g.minute, g.total, g.per = m, map[bool]int{}, map[string]int{}
 	}
-	if g.total >= receiptPerMinute || g.per[server] >= receiptPerServer {
+	if g.total[member] >= receiptPerMinute || g.per[server] >= receiptPerServer {
 		return false
 	}
-	g.total++
+	g.total[member]++
 	g.per[server]++
 	return true
 }
 
-// AcceptGossip is the topic validator for receipts.
+// SetMembership tells the store which servers belong to a member. Keys cost
+// nothing, so what strangers send must not use up what members need: each group
+// has its own gossip rate, and part of the server table is kept for members. nil
+// (a network without invites) treats all servers alike.
+func (rs *Receipts) SetMembership(member func(server string) bool) { rs.member = member }
+
+// ofMember must not be called with rs.mu held: finding the members reads the
+// servers this store knows.
+func (rs *Receipts) ofMember(server string) bool { return rs.member != nil && rs.member(server) }
+
+// AcceptGossip is the topic validator for receipts. This node's own pass its own
+// rate, since the topic runs the validator on what is published here too.
 func (rs *Receipts) AcceptGossip(from peer.ID, sr *SignedReceipt) bool {
 	r, now := sr.Receipt, time.Now()
 	if from.String() != r.Server || r.TS < now.Add(-receiptMaxAge).Unix() || r.TS > now.Add(10*time.Minute).Unix() {
 		return false
 	}
-	return sr.Valid() && rs.rate.allow(r.Server, now)
+	return sr.Valid() && (from == rs.self || rs.rate.allow(r.Server, rs.ofMember(r.Server), now))
 }
 
 // Served is called by the server when a job finishes.

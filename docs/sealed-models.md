@@ -73,12 +73,15 @@ Which TEEs a node seals to is its own decision. Every release trusts the builds 
 release to be usable by the people who trust it:
 
 ```json
-{"accept": [{"name": "our lab's gateway", "mrtd": "…", "rtmr1": "…", "rtmr2": "…", "compose_hash": "…"}]}
+{"accept": [{"name": "our lab's gateway", "mrtd": "…", "rtmr1": "…", "rtmr2": "…", "compose_hash": "…",
+             "app_id": "…", "key_provider": "…"}]}
 ```
 
-The four values are the TEE's measurements in hex. When a node meets a build it does not accept, the
-refusal and the log line end with that build's entry, ready to paste. Your prompts are sealed to
-whatever you list, so add a build only after reading the compose file its hash stands for.
+The first four values are the TEE's measurements in hex. `app_id` and `key_provider` say which dstack
+app it is and which KMS gave it its keys. Keep them, so that the
+entry stands for one deployment. You may leave them out, and then they are not checked. When a node meets a build it does not accept, the refusal and the log line end with
+that build's entry, ready to paste. Your prompts are sealed to whatever you list, so add a build only
+after reading the compose file its hash stands for.
 
 A gateway's operator changes its build from time to time. For Phala's gateway (`tee.redpill.ai`) a
 node does not wait for a release to catch up: it also accepts a build of that gateway, on a dstack
@@ -91,3 +94,8 @@ needs two of them to agree. Such a build shows `trust=onchain` in `X-BitLLM-TEE`
 want only builds a release has reviewed, start with `--tee-reviewed-only`: a tee/ model then stops
 working each time Phala rolls out a build, until you update. A new dstack OS image still needs a
 release.
+
+`X-BitLLM-TEE` starts with `verified` when every check passed. It starts with `unverified`, with
+`tcb=unchecked`, when Intel's service could not be reached: the quote, the build and the key were
+checked, but not whether Intel still vouches for that machine. `GET /status` shows the same as
+`"verified": false`. A machine Intel answers that it does not know is refused.

@@ -355,7 +355,7 @@ func main() {
 	flag.BoolVar(&cfg.OpenDailyHard, "open-daily-hard", false, "with --open: once --open-daily is spent, refuse uninvited nodes until 00:00 UTC rather than serve them when idle")
 	flag.BoolVar(&cfg.SpareOverQuota, "spare-over-quota", false, "serve a node past its daily quota on spare slots instead of refusing it: it yields to anyone waiting, so the quota only bites when others want the server (not for throttled or probation nodes)")
 	flag.StringVar(&cfg.QuotaNote, "quota-note", "", "a sentence added to quota refusals, e.g. where to get more")
-	teePolicy := flag.String("tee-policy", "", "JSON file of TEE builds to accept beside the ones this release trusts, for sealed (tee/) models served from a TEE no release lists: {\"accept\":[{\"name\",\"mrtd\",\"rtmr1\",\"rtmr2\",\"compose_hash\"}]}. Your prompts are sealed to any build in it, so add one only after reading what it runs")
+	teePolicy := flag.String("tee-policy", "", "JSON file of TEE builds to accept beside the ones this release trusts, for sealed (tee/) models served from a TEE no release lists: {\"accept\":[{\"name\",\"mrtd\",\"rtmr1\",\"rtmr2\",\"compose_hash\",\"app_id\",\"key_provider\"}]}. Without app_id and key_provider anyone can run the same build under keys of their own. Your prompts are sealed to any build in it, so add one only after reading what it runs")
 	flag.BoolVar(&cfg.TEEPolicy.ReviewedOnly, "tee-reviewed-only", false, "seal tee/ requests only to TEE builds a bitllm release has reviewed (or --tee-policy lists), not to a newer build its operator has published on chain since: safer, but a tee/ model stops working whenever its operator rolls out a build until you update")
 	flag.BoolVar(&cfg.E2EEOnly, "e2ee-only", false, "the upstream is an Attested Confidential Inference gateway (a TEE): announce its models as sealed (clients list them as tee/<model>), serve only chat requests sealed to it end to end, and relay its attestation reports")
 	flag.Var(&weights, "weights", "model=HASH: state which weights your server loads for a shared model, as printed by `bitllm hash-model DIR` (repeatable). Announced as your claim; clients skip a server whose claim differs from the network's record")
@@ -402,6 +402,9 @@ func main() {
 		}
 		for _, m := range cfg.TEEPolicy.Accept {
 			log.Printf("--tee-policy: also sealing to TEE build %q (compose %s)", m.Name, m.ComposeHash)
+			if m.AppID == "" || m.KeyProvider == "" {
+				log.Printf("--tee-policy: WARNING: build %q names no app_id or no key_provider, so these are not checked; add both", m.Name)
+			}
 		}
 	}
 	cfg.Upstream = strings.TrimRight(cfg.Upstream, "/")

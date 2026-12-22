@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -584,6 +585,42 @@ func TestStreamRecentKeepsEarliestPlusTail(t *testing.T) {
 	got = nil
 	if err := rs.StreamRecent(10, 1, emitInto(&got)); err != nil || len(got) != 0 {
 		t.Fatalf("%d receipts, %v", len(got), err)
+	}
+}
+
+// TestStreamRecentSendsMembersFirst: a reader learns who is a member only from
+// what comes with the receipts, so while it reads, everyone is a stranger to it
+// and has to fit the room for strangers. Members must not be what is left out.
+func TestStreamRecentSendsMembersFirst(t *testing.T) {
+	path := storePath(t)
+	cl, m := newParty(t), newParty(t)
+	now := time.Now().Unix()
+	var srs []SignedReceipt
+	for i := range 5 {
+		srs = append(srs, receipt(t, cl, newParty(t), now-int64(100-i), 1))
+	}
+	srs = append(srs, receipt(t, cl, m, now, 1))
+	writeLines(t, path, srs...)
+	seed := openStore(t, path)
+	seed.SetMembership(func(server string) bool { return server == m.id })
+
+	fresh := openStore(t, storePath(t))
+	fresh.SetMembership(func(string) bool { return false })
+	for i := range maxServers - memberServers - 3 { // room for three more
+		fresh.servers[strconv.Itoa(i)] = &serverStats{}
+	}
+	var got []SignedReceipt
+	if err := seed.StreamRecent(10, math.MaxInt64, emitInto(&got)); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(srs) {
+		t.Fatalf("%d receipts, want %d", len(got), len(srs))
+	}
+	for _, sr := range got {
+		fresh.AddSynced(sr)
+	}
+	if fresh.servers[m.id] == nil {
+		t.Fatal("strangers filled the table before the member's receipt came")
 	}
 }
 
