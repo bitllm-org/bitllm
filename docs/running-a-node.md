@@ -101,7 +101,7 @@ that. When there is one, it downloads the binary for this machine, checks it aga
 serving, it waits until no job is running and the queue is empty, then restarts itself in place:
 same terminal, same systemd unit, same peer id. It waits up to 24 hours, then restarts anyway, so one
 stuck client cannot hold an update back forever. `GET /status` shows `pending_restart: true` in the
-meantime. On Windows a running `.exe` cannot be replaced, so the new binary is installed and used at
+meantime, and `error` when the last check or install failed. On Windows a running `.exe` cannot be replaced, so the new binary is installed and used at
 the next start.
 
 HTTPS and the checksum catch a corrupted or truncated download. Each release also publishes
