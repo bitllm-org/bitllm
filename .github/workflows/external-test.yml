@@ -33,8 +33,13 @@ jobs:
             sleep 2
           done
           curl -s localhost:7778/v1/models; echo
-          curl -s -D headers.txt -o body.json localhost:7778/v1/chat/completions \
-            -d "{\"model\":\"$MODEL\",\"max_tokens\":30,\"messages\":[{\"role\":\"user\",\"content\":\"Say hello in five words.\"}]}"
+          # The first server a new node hears of may serve only its own peers.
+          for _ in 1 2 3; do
+            curl -s -D headers.txt -o body.json localhost:7778/v1/chat/completions \
+              -d "{\"model\":\"$MODEL\",\"max_tokens\":30,\"messages\":[{\"role\":\"user\",\"content\":\"Say hello in five words.\"}]}"
+            grep -q "^HTTP/1.1 200" headers.txt && break
+            sleep 10
+          done
           cat headers.txt; head -c 600 body.json; echo
           sleep 3
           curl -s localhost:7778/status | python3 -c 'import json,sys; [print(c["addr"], "relayed" if c["relayed"] else "direct") for c in json.load(sys.stdin)["conns"]]'
