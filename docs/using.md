@@ -9,9 +9,7 @@ bitllm                                 # use only, share nothing
 bitllm models --test                   # in another terminal: which models answer right now
 curl localhost:7778/v1/models
 curl localhost:7778/v1/chat/completions \
-  -d '{"model":"deepseek-v4.1-flash-1214-uncensored","stream":true,"messages":[{"role":"user","content":"hi"}]}'
-curl localhost:7778/v1/chat/completions \
-  -d '{"model":"tee/phala/deepseek-v4.1-flash-1214-uncensored","stream":true,"messages":[{"role":"user","content":"hi"}]}'
+  -d '{"model":"tee/deepseek/deepseek-v4.1-flash-1214","stream":true,"messages":[{"role":"user","content":"hi"}]}'
 curl localhost:7778/status             # your peer id, connections, ledger
 curl localhost:7778/queue              # slots, running jobs and the wait list
 ```
@@ -28,7 +26,7 @@ connection test. The gateway speaks both OpenAI (`/v1/chat/completions`, `/v1/co
 Anthropic (`/v1/messages`), so Claude Code works as is:
 
 ```bash
-M=deepseek-v4.1-flash-1214-uncensored   # any name from /v1/models, a tee/ one included
+M=tee/deepseek/deepseek-v4.1-flash-1214   # any name from /v1/models
 ANTHROPIC_BASE_URL=http://127.0.0.1:7778 ANTHROPIC_AUTH_TOKEN=bitllm ANTHROPIC_API_KEY= ANTHROPIC_MODEL=$M \
 ANTHROPIC_DEFAULT_OPUS_MODEL=$M ANTHROPIC_DEFAULT_SONNET_MODEL=$M ANTHROPIC_DEFAULT_HAIKU_MODEL=$M \
 CLAUDE_CODE_SUBAGENT_MODEL=$M claude

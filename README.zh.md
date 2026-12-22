@@ -73,14 +73,14 @@ irm https://bitllm.org/install.ps1 | iex
 ```bash
 bitllm models --test        # 另开一个终端：哪些模型现在能用
 curl localhost:7778/v1/chat/completions \
-  -d '{"model":"deepseek-v4.1-flash-1214-uncensored","stream":true,"messages":[{"role":"user","content":"你好"}]}'
+  -d '{"model":"tee/deepseek/deepseek-v4.1-flash-1214","stream":true,"messages":[{"role":"user","content":"你好"}]}'
 ```
 
 网关同时说 OpenAI（`/v1/chat/completions`、`/v1/completions`）和 Anthropic（`/v1/messages`），
 Claude Code 直接能用：
 
 ```bash
-M=deepseek-v4.1-flash-1214-uncensored   # /v1/models 里的任何名字，tee/ 开头的也行
+M=tee/deepseek/deepseek-v4.1-flash-1214   # /v1/models 里的任何名字
 ANTHROPIC_BASE_URL=http://127.0.0.1:7778 ANTHROPIC_AUTH_TOKEN=bitllm ANTHROPIC_API_KEY= ANTHROPIC_MODEL=$M \
 ANTHROPIC_DEFAULT_OPUS_MODEL=$M ANTHROPIC_DEFAULT_SONNET_MODEL=$M ANTHROPIC_DEFAULT_HAIKU_MODEL=$M \
 CLAUDE_CODE_SUBAGENT_MODEL=$M claude
