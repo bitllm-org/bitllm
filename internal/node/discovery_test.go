@@ -338,12 +338,14 @@ func TestProvideFollowsAnnounce(t *testing.T) {
 
 	down.Store(true)
 	waitFor("the announce did not empty", func() bool { return len(server.announced()) == 0 })
-	time.Sleep(300 * time.Millisecond) // lets a pass that was running finish
-	at := server.provides.Load()
-	time.Sleep(600 * time.Millisecond)
-	if got := server.provides.Load(); got != at {
-		t.Fatalf("provided %d times while the upstream was down", got-at)
-	}
+	// A pass that was running may still finish, late on a busy machine. After
+	// that the count stands still.
+	var at int64
+	waitFor("still providing while the upstream is down", func() bool {
+		at = server.provides.Load()
+		time.Sleep(600 * time.Millisecond)
+		return server.provides.Load() == at
+	})
 
 	down.Store(false)
 	waitFor("no provide after recovery", func() bool { return server.provides.Load() > at })

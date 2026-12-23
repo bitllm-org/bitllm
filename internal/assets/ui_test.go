@@ -47,7 +47,7 @@ vm.createContext(ctx);
 vm.runInContext(script + ";globalThis.__ui = { agents, refresh, renderSnip, get model() { return model; }, set tab(k) { tab = k; }, hl };", ctx);
 const ui = ctx.__ui;
 const text = html => html.replace(/<[^>]*>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&");
-const click = async id => { el("models").onchange({ target: { value: id } }); await ui.refresh(); };
+const click = async id => { el("models").onclick({ target: { name: "model", value: id } }); await ui.refresh(); };
 (async () => {
   await ui.refresh();
   const out = await (new Function("ui, el, text, click, state, copied, requests, replaced, ctx",
@@ -260,15 +260,15 @@ func TestDefaultModelIsOursOrCanonical(t *testing.T) {
 		want string
 	}{
 		"a canonical name, past a stranger's": {uiScenario{Models: []map[string]any{odd, plain, canon}}, "b-canon"},
-		"our own, past a stranger's":          {uiScenario{Models: []map[string]any{plain, mine}, Status: map[string]any{"serving": []string{"c-mine"}}}, "c-mine"},
+		"our own, past a stranger's":          {uiScenario{Models: []map[string]any{plain, mine}, Status: map[string]any{"serving": []string{"c-mine"}, "upstream_up": true}}, "c-mine"},
 		"nothing when nothing qualifies":      {uiScenario{Models: []map[string]any{plain}}, ""},
 		"a missing field is false":            {uiScenario{Models: []map[string]any{{"id": "x", "nodes": 1, "canonical": "true"}}}, ""},
 		"a saved stranger is not trusted":     {uiScenario{Local: map[string]string{"bitllm-model": "a-stranger"}, Models: []map[string]any{plain}}, ""},
 		"a saved stranger loses to canonical": {uiScenario{Local: map[string]string{"bitllm-model": "a-stranger"}, Models: []map[string]any{plain, canon}}, "b-canon"},
 		"a saved canonical name is kept":      {uiScenario{Local: map[string]string{"bitllm-model": "z-canon"}, Models: []map[string]any{canon, {"id": "z-canon", "nodes": 1, "canonical": true}}}, "z-canon"},
 		"a saved own name is kept": {uiScenario{Local: map[string]string{"bitllm-model": "c-mine"},
-			Models: []map[string]any{canon, mine}, Status: map[string]any{"serving": []string{"c-mine"}}}, "c-mine"},
-		"our name that is not listed is not selected": {uiScenario{Status: map[string]any{"serving": []string{"c-mine"}}, Models: []map[string]any{plain}}, ""},
+			Models: []map[string]any{canon, mine}, Status: map[string]any{"serving": []string{"c-mine"}, "upstream_up": true}}, "c-mine"},
+		"our name that is not listed is not selected": {uiScenario{Status: map[string]any{"serving": []string{"c-mine"}, "upstream_up": true}, Models: []map[string]any{plain}}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tc.sc.JS = readSelection
@@ -287,6 +287,44 @@ func TestDefaultModelIsOursOrCanonical(t *testing.T) {
 				t.Fatalf("snippet holds a stranger's name: %q", got.Snip)
 			}
 		})
+	}
+}
+
+// The page changes its choice when the model goes away, but never to one that more
+// people can read: that takes a click. What it says matches the choice at once.
+func TestChoiceNeverGetsLessPrivate(t *testing.T) {
+	var got []string
+	runUI(t, uiScenario{
+		Models: []map[string]any{{"id": "tee/x/sealed", "nodes": 1}},
+		JS: `const res = [], P = { id: "plain", nodes: 9, canonical: true }, T = { id: "tee/x/sealed", nodes: 1 }, T2 = { id: "tee/y/other", nodes: 1 }, M = { id: "mine", nodes: 1 };
+			const note = () => (el("model-note").textContent.match(/Not encrypted|Encrypted|Your own/) || ["none"])[0];
+			const step = async (models, own) => { state.models = models; state.status = { ...state.status, serving: own ? ["mine"] : [], upstream_up: !!own };
+				await ui.refresh(); res.push(ui.model + ":" + note()); };
+			res.push(ui.model + ":" + note());
+			await step([P, T]);
+			await step([P, { ...T, state: "failing" }]);
+			await step([P, T]);
+			await step([P, T2]);
+			await step([P]);
+			el("models").onclick({ target: { name: "model", value: "plain" } }); res.push(ui.model + ":" + note());
+			await step([P, T]);
+			await step([T]);
+			await step([M, P, T], true);
+			el("models").onclick({ target: { name: "model", value: "mine" } }); res.push(ui.model + ":" + note());
+			await step([M, P, T], false);
+			await step([M, P, T], true);
+			return res;`,
+	}, &got)
+	want := []string{
+		"tee/x/sealed:Encrypted", "tee/x/sealed:Encrypted", // a plain model that appears changes nothing
+		":none", "tee/x/sealed:Encrypted", // it fails, and is back
+		"tee/y/other:Encrypted", ":none", // another sealed one will do, a plain one will not
+		"plain:Not encrypted", "plain:Not encrypted", // unless it is clicked
+		"tee/x/sealed:Encrypted", "tee/x/sealed:Encrypted",
+		"mine:Your own", ":none", "mine:Your own", // our server is down: a peer with the same name is no stand-in
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("got  %v\nwant %v", got, want)
 	}
 }
 
@@ -313,7 +351,7 @@ func TestClickedModelIsAChoice(t *testing.T) {
 func TestModelRows(t *testing.T) {
 	var got selection
 	runUI(t, uiScenario{
-		Status: map[string]any{"serving": []string{"mine"}},
+		Status: map[string]any{"serving": []string{"mine"}, "upstream_up": true},
 		Models: []map[string]any{
 			{"id": "$(touch marker)", "nodes": 1}, {"id": "-rf", "nodes": 1}, {"id": "a b", "nodes": 1}, {"id": "a\nb", "nodes": 1},
 			{"id": "", "nodes": 1}, {"id": 7, "nodes": 1}, {"id": "a'b", "nodes": 1},

@@ -36,7 +36,7 @@ type peerRecord struct {
 	okAt    time.Time     // last complete answer
 	tps     float64       // average generation speed, tokens per second; 0 = not measured
 	tpsAt   time.Time     // last speed measurement
-	down    bool          // its last word was a failure of its own, not a refusal of one request
+	downAt  time.Time     // last failure of its own since it answered, not a refusal of one request
 	touched time.Time     // last change, for eviction
 }
 
@@ -83,7 +83,9 @@ func (pm *peerMemory) cool(p peer.ID, model string, now time.Time, down bool) {
 	defer pm.mu.Unlock()
 	k := peerModel{p, model}
 	r := pm.m[k]
-	r.down = r.down || down
+	if down {
+		r.downAt = now
+	}
 	if now.Before(r.until) {
 		pm.put(k, r, now)
 		return
@@ -137,7 +139,7 @@ func (pm *peerMemory) failing(p peer.ID, model string, now time.Time) bool {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	r := pm.m[peerModel{p, model}]
-	return r.down && now.Sub(r.until) < answeredRecently
+	return !r.downAt.IsZero() && now.Sub(r.downAt) < answeredRecently
 }
 
 // answeredEver says whether p has ever answered us for model, as far as we recall.

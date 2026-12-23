@@ -134,6 +134,19 @@ func TestBadRequestIsNoOutage(t *testing.T) {
 	}
 }
 
+// TestRefusalRevivesNoFailure: an old failure stays over when the server then
+// refuses one request.
+func TestRefusalRevivesNoFailure(t *testing.T) {
+	t.Parallel()
+	var pm peerMemory
+	p, t0 := randomPeer(t), time.Now()
+	pm.failed(p, "m", t0)
+	pm.refusedRequest(p, "m", t0.Add(50*time.Minute))
+	if !pm.failing(p, "m", t0.Add(51*time.Minute)) || pm.failing(p, "m", t0.Add(61*time.Minute)) {
+		t.Fatal("the failure should count for an hour, whatever was refused since")
+	}
+}
+
 // TestFreeServerFirst: of two servers of a model, the one that is open to us is
 // asked first, until the other one has answered.
 func TestFreeServerFirst(t *testing.T) {
