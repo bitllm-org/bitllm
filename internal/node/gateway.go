@@ -580,7 +580,11 @@ func (n *Node) complete(path string) http.HandlerFunc {
 				tried++
 				if !errors.As(err, &pe) || !isBusy(pe.status, pe.msg) {
 					log.Printf("peer %s: %s", p, cleanPeerText(err.Error(), maxPeerText))
-					n.peerMem.failed(p, offer, time.Now())
+					if pe != nil && (pe.status == 400 || pe.status == 413 || pe.status == 422) {
+						n.peerMem.refusedRequest(p, offer, time.Now())
+					} else {
+						n.peerMem.failed(p, offer, time.Now())
+					}
 					busy = false
 					// The time spent on a failure is no reason to skip the next
 					// peer: this round is bounded by its three tries.

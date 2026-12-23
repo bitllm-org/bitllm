@@ -117,6 +117,23 @@ func TestListStates(t *testing.T) {
 	}
 }
 
+// TestBadRequestIsNoOutage: a server that refuses one request of ours, as one
+// that is too long, is not listed as failing. One that breaks is.
+func TestBadRequestIsNoOutage(t *testing.T) {
+	t.Parallel()
+	for status, want := range map[int]string{400: "answered", 413: "answered", 502: "failing"} {
+		client := clientNode(t)
+		p := addScriptedPeer(t, client, "m", 1, refuseWith(status, "no"))
+		client.peerMem.answered(p.id, "m", time.Now())
+		if got, _, body, _ := ask(t, gatewayOf(t, client), chatPath, chatBody); got != status {
+			t.Fatalf("got %d %q", got, body)
+		}
+		if got := modelList(t, client)[0]["state"]; got != want {
+			t.Errorf("after a %d: %v, want %s", status, got, want)
+		}
+	}
+}
+
 // TestFreeServerFirst: of two servers of a model, the one that is open to us is
 // asked first, until the other one has answered.
 func TestFreeServerFirst(t *testing.T) {

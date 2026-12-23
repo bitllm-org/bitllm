@@ -630,7 +630,7 @@ async function refresh() {
     if (!(clicked && ids.includes(model)) && !trusted(model)) {
       clicked = false;
       // With no known name that is free, a sealed one: its host cannot read the request.
-      model = trusted(saved) ? saved : ids.find(trusted) || (usable(model) && model) || ids.find(id => id.startsWith("tee/") && usable(id)) || "";
+      model = trusted(saved) ? saved : ids.find(trusted) || (model.startsWith("tee/") && usable(model) && model) || ids.find(id => id.startsWith("tee/") && usable(id)) || "";
     }
     const key = JSON.stringify(rows) + st.serving.join();
     if (key !== modelsKey || model !== before) {
