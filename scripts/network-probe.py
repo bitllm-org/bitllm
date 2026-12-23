@@ -9,8 +9,8 @@ node's gateway, as any user would, and writes the snapshot to OUT_FILE with
 
     "probe": {"at": "2026-12-15T20:00:00Z", "state": "ok", "ms": 1300}
 
-on each model it has tried. state is "ok", "busy" (every server was full) or
-"failed". PREVIOUS_SNAPSHOT is the last published snapshot: a good result is
+on each model it has tried. state is "ok", "busy" (every server was full),
+"closed" (it answers only nodes that pay, are invited or are on its list) or "failed". PREVIOUS_SNAPSHOT is the last published snapshot: a good result is
 kept for PROBE_EVERY, so a model gets a few requests an hour and not one per
 snapshot. A missing or unreadable previous snapshot is the same as none.
 
@@ -42,7 +42,7 @@ UTC = datetime.timezone.utc
 
 def age(probe, now):
     """Seconds since the probe, or None if it is not one we can read."""
-    if not isinstance(probe, dict) or probe.get("state") not in ("ok", "busy", "failed"):
+    if not isinstance(probe, dict) or probe.get("state") not in ("ok", "busy", "closed", "failed"):
         return None
     try:
         at = datetime.datetime.fromisoformat(str(probe["at"]).replace("Z", "+00:00"))
@@ -112,6 +112,8 @@ def ask(gateway, model):
             why = e.read(4000).decode("utf-8", "replace")
         if "failed to dial" in why or "no peer serves" in why:
             return "unreached", None
+        if e.code == 403 and "not allowed: " in why and "declines requests" not in why:
+            return "closed", None
         print(f"probe: {json.dumps(model)} {e.code} after {time.monotonic() - start:.1f} s: {redacted(why)[:DIAG]}")
         return ("busy" if e.code == 429 else "failed"), None
     except (OSError, ValueError) as e:
@@ -138,6 +140,16 @@ def probe(gateway, model, free):
 def network(gateway):
     with urllib.request.urlopen(gateway + "/network", timeout=10) as r:
         return json.load(r)
+
+
+def not_free(gateway):
+    """Models whose every server says that it answers no node for free. Such a
+    server may also be hard to reach, and then this is still the reason."""
+    try:
+        with urllib.request.urlopen(gateway + "/v1/models", timeout=10) as r:
+            return {m["id"] for m in json.load(r)["data"] if m.get("state") == "not_free"}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
 
 
 def main(gateway, previous_path, out_path):
@@ -177,6 +189,10 @@ def main(gateway, previous_path, out_path):
                     continue
             results[model] = res
         todo = again
+    closed = not_free(gateway)
+    for model, res in results.items():
+        if model in closed and res["state"] != "ok":
+            res["state"] = "closed"
     view = network(gateway)  # the probes took a while; publish what is true now
     for m in view["models"]:
         if m["id"] in results:

@@ -36,6 +36,7 @@ type peerRecord struct {
 	okAt    time.Time     // last complete answer
 	tps     float64       // average generation speed, tokens per second; 0 = not measured
 	tpsAt   time.Time     // last speed measurement
+	down    bool          // its last word was a failure of its own, not a refusal of one request
 	touched time.Time     // last change, for eviction
 }
 
@@ -68,11 +69,23 @@ func (pm *peerMemory) put(k peerModel, r peerRecord, now time.Time) {
 // failed starts a cooldown, twice as long as the last one. Failures while one
 // is running, such as parallel requests hitting the same outage, count once.
 func (pm *peerMemory) failed(p peer.ID, model string, now time.Time) {
+	pm.cool(p, model, now, true)
+}
+
+// refusedRequest starts the same cooldown for a server that would not take this
+// one request (too long, malformed). That says nothing about the next one.
+func (pm *peerMemory) refusedRequest(p peer.ID, model string, now time.Time) {
+	pm.cool(p, model, now, false)
+}
+
+func (pm *peerMemory) cool(p peer.ID, model string, now time.Time, down bool) {
 	pm.mu.Lock()
 	defer pm.mu.Unlock()
 	k := peerModel{p, model}
 	r := pm.m[k]
+	r.down = r.down || down
 	if now.Before(r.until) {
+		pm.put(k, r, now)
 		return
 	}
 	r.backoff = min(max(2*r.backoff, peerCooldown), peerCooldownMax)
@@ -116,6 +129,22 @@ func (pm *peerMemory) speed(p peer.ID, model string, now time.Time) float64 {
 		return 0
 	}
 	return r.tps
+}
+
+// failing says whether p's last word on model, within the last hour, was a
+// failure of its own. It outlasts the cooldown, which only says when to ask p again.
+func (pm *peerMemory) failing(p peer.ID, model string, now time.Time) bool {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	r := pm.m[peerModel{p, model}]
+	return r.down && now.Sub(r.until) < answeredRecently
+}
+
+// answeredEver says whether p has ever answered us for model, as far as we recall.
+func (pm *peerMemory) answeredEver(p peer.ID, model string) bool {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	return !pm.m[peerModel{p, model}].okAt.IsZero()
 }
 
 // rank says whether p is in cooldown for model, and whether it answered recently.

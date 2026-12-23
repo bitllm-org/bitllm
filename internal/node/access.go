@@ -13,6 +13,7 @@ import (
 
 	"github.com/bitllm-org/bitllm/internal/account"
 	"github.com/bitllm-org/bitllm/internal/members"
+	"github.com/bitllm-org/bitllm/internal/protocol"
 	pubsub "github.com/libp2p/go-libp2p-pubsub"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
@@ -99,6 +100,11 @@ const (
 	msgNotAllowed = "not allowed: this server serves only the peers its owner listed with --allow"
 	msgDenied     = "not allowed: this server declines requests from this peer"
 	msgUninvited  = "busy: this server serves uninvited nodes only when it is idle. Ask a member for an invite (bitllm invite), then link this node to your account"
+	// A server whose owner only sells, or only serves members. Both
+	// are final for this server: see notAllowed.
+	msgPaidOnly    = "not allowed: this server is paid only"
+	msgMembersOnly = "not allowed: this server serves only invited nodes. Ask a member for an invite (bitllm invite), then link this node to your account"
+
 	msgPoolSpent  = "this server's free capacity for today is used up. Try again after 00:00 UTC"
 	msgQuotaSpent = "daily free quota on this server used up (its owner set one). Another server may still answer; sharing a model removes the limit, or try again after 00:00 UTC"
 )
@@ -162,6 +168,29 @@ func notAllowedText(remote peer.ID) string {
 	return fmt.Sprintf("%s. Your node is %s; send that id to the owner to be added", msgNotAllowed, remote)
 }
 
+// sellsOnly reports whether the owner sells this server's tokens and gives
+// members no more than a token allowance either.
+func (n *Node) sellsOnly() bool {
+	return len(n.cfg.PaidPeers) > 0 && n.cfg.FreeDaily > 0 && n.cfg.FreeDaily < protocol.MinFree
+}
+
+// soldNote says where this server's tokens are sold, when its owner lets the
+// pool in: the next step for a node that is refused because it does not pay.
+func (n *Node) soldNote() string {
+	pool, err := peer.Decode(protocol.PoolNode)
+	are := "are"
+	switch {
+	case err != nil || n.cfg.Deny[pool]:
+		return ""
+	case n.cfg.PaidPeers[pool]:
+	case n.cfg.Allow[pool]:
+		are = "may be" // the owner let it in, and did not say that it pays
+	default:
+		return ""
+	}
+	return ". Its tokens " + are + " sold at " + protocol.PoolURL + " (GET /v1/models there lists the prices)"
+}
+
 // admit takes a serving slot for remote, or queues it, or says why not. The
 // caller must call done when the job ends, and must watch a.w.ready when a
 // waiter is returned.
@@ -183,7 +212,7 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	}
 	if len(n.cfg.Allow) > 0 && !n.cfg.Allow[remote] {
 		n.refused.allow.Add(1)
-		return 403, notAllowedText(remote), a
+		return 403, notAllowedText(remote) + n.soldNote(), a
 	}
 	account := n.accountOf(remote)
 	member, contributor := true, false
@@ -235,8 +264,16 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	}
 	if !member && !paid && n.cfg.OpenDailyHard && !open {
 		// The pool is spent: on this server that means no more today, not
-		// "only when idle".
+		// "only when idle". A server that is not --open has no such pool: it
+		// never serves uninvited nodes, today or tomorrow.
 		n.refused.quota.Add(1)
+		switch {
+		case n.cfg.Open:
+		case n.sellsOnly():
+			return 403, n.quotaMsg(msgPaidOnly + n.soldNote()), a
+		default:
+			return 403, n.quotaMsg(msgMembersOnly + n.soldNote()), a
+		}
 		return 429, n.quotaMsg(msgPoolSpent), a
 	}
 	peerCap := int32(0)
@@ -288,6 +325,9 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 		n.refused.quota.Add(1)
 		if throttled {
 			n.refused.throttled.Add(1)
+		}
+		if n.sellsOnly() && t.limit < protocol.MinFree {
+			return 403, n.quotaMsg(msgPaidOnly + n.soldNote()), a
 		}
 		return 429, n.quotaMsg(msgQuotaSpent), a
 	}
@@ -381,7 +421,8 @@ func (n *Node) done(t ticket, credits int64, now time.Time) {
 // notAllowed reports whether a peer refused us for good: its owner serves
 // only an allow list we are not on. Asking it again will not help.
 func notAllowed(status int, msg string) bool {
-	return status == 403 && (strings.HasPrefix(msg, msgNotAllowed) || strings.HasPrefix(msg, msgDenied))
+	return status == 403 && (strings.HasPrefix(msg, msgNotAllowed) || strings.HasPrefix(msg, msgDenied) ||
+		strings.HasPrefix(msg, msgPaidOnly) || strings.HasPrefix(msg, msgMembersOnly))
 }
 
 // isBusy reports whether a refusal is temporary, worth waiting out.

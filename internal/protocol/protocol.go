@@ -99,6 +99,27 @@ func (a Announce) FreeTerms() (Terms, bool) {
 	return t, true
 }
 
+// MinFree is the smallest daily allowance, in credits, that counts as free
+// tokens. A server that only sells states one credit a day, which is spent with
+// the first answer.
+const MinFree = 10
+
+// NoFree reports whether t has nothing for a node its owner does not know: the
+// server answers only the nodes on its list, or its daily allowance is a token
+// one, also for a node it has known for a day, and it does not serve past it.
+// It is still a claim, and a node on the list, or one that pays, is answered
+// all the same: use it to order and to explain, never to skip a server.
+func (t Terms) NoFree() bool {
+	return t.Allow || !t.Spare && t.Daily > 0 && t.Daily < MinFree && t.New < MinFree
+}
+
+// PoolNode is the node of the pool at PoolURL, which sells tokens of servers
+// that let it in with --paid-peer or --allow.
+const (
+	PoolNode = "12D3KooWBoKcjeyjNauJu3e35g88n5puGYBjnUkn6mRvYktWpy76"
+	PoolURL  = "https://api.bitllm.org"
+)
+
 // MaxContext is the longest context an announce may state, in tokens.
 const MaxContext = 1 << 30
 
