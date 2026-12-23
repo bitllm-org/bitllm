@@ -177,6 +177,7 @@ var inferPaths = map[string]bool{"/chat/completions": true, "/completions": true
 type meter struct {
 	prompt, completion int64
 	chars              int64
+	text               int64 // bytes of all the model wrote in a stream, for its speed only: never part of a receipt
 	reported           bool
 	done               bool      // the stream reached its terminal event
 	end                bool      // the end of the last event: metering stops here
@@ -210,9 +211,16 @@ type usage struct {
 	CacheRead  int64 `json:"cache_read_input_tokens"`
 }
 
+// maxCount is more tokens than any answer has. It is far over what a receipt
+// may state, so holding a count to it never changes a valid receipt.
+const maxCount = 1 << 32
+
 func (m *meter) usage(u *usage) {
 	if u == nil {
 		return
+	}
+	for _, n := range []*int64{&u.Prompt, &u.Completion, &u.Input, &u.Output, &u.CacheWrite, &u.CacheRead} {
+		*n = min(max(*n, 0), maxCount)
 	}
 	if u.Prompt > 0 || u.Completion > 0 {
 		m.prompt, m.completion = u.Prompt, u.Completion
@@ -237,13 +245,29 @@ type usageDoc struct {
 	Delta struct {
 		Text       string  `json:"text"`
 		StopReason *string `json:"stop_reason"`
+		// Raw, here and below: a type we do not expect must not make the line
+		// unreadable, since client and server have to count the same.
+		Thinking json.RawMessage `json:"thinking"`
+		Partial  json.RawMessage `json:"partial_json"`
 	} `json:"delta"` // Anthropic content_block_delta
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content          string          `json:"content"`
+			Reasoning        json.RawMessage `json:"reasoning"`
+			ReasoningContent json.RawMessage `json:"reasoning_content"`
+			ToolCalls        json.RawMessage `json:"tool_calls"`
 		} `json:"delta"`
-		FinishReason *string `json:"finish_reason"`
+		Text         json.RawMessage `json:"text"` // completions
+		FinishReason *string         `json:"finish_reason"`
 	} `json:"choices"`
+}
+
+// written is the size of a value the model wrote; null and "" are nothing.
+func written(raw json.RawMessage) int64 {
+	if len(raw) <= 2 || string(raw) == "null" {
+		return 0
+	}
+	return int64(len(raw) - 2)
 }
 
 func (m *meter) sseLine(line []byte) {
@@ -271,11 +295,13 @@ func (m *meter) sseLine(line []byte) {
 		m.usage(d.Message.Usage)
 	}
 	m.chars += int64(len(d.Delta.Text))
+	m.text += int64(len(d.Delta.Text)) + written(d.Delta.Thinking) + written(d.Delta.Partial)
 	for _, c := range d.Choices {
 		if c.FinishReason != nil && *c.FinishReason != "" {
 			m.done = true
 		}
 		m.chars += int64(len(c.Delta.Content))
+		m.text += int64(len(c.Delta.Content)) + written(c.Delta.Reasoning) + written(c.Delta.ReasoningContent) + written(c.Delta.ToolCalls) + written(c.Text)
 	}
 }
 
@@ -295,6 +321,13 @@ func (m *meter) tokens() (prompt, completion int64) {
 		return 0, m.chars / 4
 	}
 	return m.prompt, m.completion
+}
+
+// speedTokens is how many tokens of a stream count for the server's speed. The
+// server reports the number, but a token is at least a byte of what it wrote.
+func (m *meter) speedTokens() int64 {
+	_, c := m.tokens()
+	return min(c, m.text)
 }
 
 func (m *meter) credits() int64 { return receipts.Price(m.tokens()) }
@@ -859,6 +892,7 @@ func (n *Node) handleInfer(s network.Stream) {
 	if n.cfg.MaxTokens > 0 {
 		worst = min(worst, int64(n.cfg.MaxTokens)) // clamp() applies the same cap
 	}
+	worst = min(worst, maxCount)
 	// A job also pays for its prompt (a quarter credit per token), so leave
 	// room for it. The body is at most maxRequest bytes, so this is bounded.
 	bodyLen := int64(len(req.Body))
@@ -1134,7 +1168,7 @@ func (n *Node) inferSealed(ctx context.Context, p peer.ID, path string, body []b
 		n.ledger.Received(p, m.credits())
 	}
 	if err == nil && stream && speedKey != "" {
-		if _, c := m.tokens(); c >= minSpeedTokens {
+		if c := m.speedTokens(); c >= minSpeedTokens {
 			if d := time.Since(head.at); d > 0 {
 				// The first token came with the first byte: the rest took d.
 				n.peerMem.measured(p, speedKey, float64(c-1)/d.Seconds(), time.Now())
