@@ -1316,6 +1316,13 @@ func (n *Node) freeTerms() *protocol.Terms {
 		Probation: int64(max(c.Probation, 0) / time.Second), Spare: c.SpareOverQuota}
 }
 
+// closedTo reports whether p says it has nothing for strangers and has never
+// answered us: once it has, we are no stranger there.
+func (n *Node) closedTo(p peer.ID, a protocol.Announce, model string) bool {
+	t, _ := a.FreeTerms()
+	return t.NoFree() && !n.peerMem.answeredEver(p, model)
+}
+
 // candidates lists remote peers serving model, best first: a peer in cooldown
 // goes behind all others but is still listed, so a sole server gets retried.
 // Peers that rank the same come in random order, so load spreads over them.
@@ -1349,8 +1356,7 @@ func (n *Node) candidates(model string) []peer.ID {
 				}
 				cooling, recent := n.peerMem.rank(p, model, now)
 				tps := n.peerMem.speed(p, model, now)
-				t, _ := a.FreeTerms()
-				cs = append(cs, cand{p, a.Free, a.Q, rtt, demoted, cooling, recent, tps, t.NoFree() && !recent})
+				cs = append(cs, cand{p, a.Free, a.Q, rtt, demoted, cooling, recent, tps, n.closedTo(p, a, model)})
 				break
 			}
 		}
@@ -1384,7 +1390,7 @@ type cand struct {
 	cooling bool    // failed recently
 	recent  bool    // answered recently
 	tps     float64 // measured speed, tokens per second; 0 = unknown
-	closed  bool    // says it gives us nothing for free, and has not answered us lately
+	closed  bool    // see closedTo
 }
 
 // band is c's speed band; higher is faster, and -1 is not measured.
@@ -1408,11 +1414,11 @@ func rankCands(cs []cand, explore bool) {
 		if cs[i].cooling != cs[j].cooling {
 			return !cs[i].cooling
 		}
-		if cs[i].closed != cs[j].closed {
-			return !cs[i].closed
-		}
 		if cs[i].demoted != cs[j].demoted {
 			return !cs[i].demoted
+		}
+		if cs[i].closed != cs[j].closed {
+			return !cs[i].closed
 		}
 		if (cs[i].free > 0) != (cs[j].free > 0) {
 			return cs[i].free > 0

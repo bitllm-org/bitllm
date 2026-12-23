@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/bitllm-org/bitllm/internal/protocol"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
@@ -37,7 +38,10 @@ func TestRefusalSaysWhy(t *testing.T) {
 		"members only":          {Config{Roots: testRoots, OpenDailyHard: true}, 403, msgMembersOnly, false},
 		"a list with the pool":  {Config{Roots: testRoots, Allow: set(pool)}, 403, msgNotAllowed, true},
 		"a list":                {Config{Roots: testRoots, Allow: set(other)}, 403, msgNotAllowed, false},
-		// No members at all: every node has the quota of one credit.
+		// Strangers are never served here, but members are, for free.
+		"members and buyers": {Config{Roots: testRoots, PaidPeers: set(pool), OpenDailyHard: true}, 403, msgMembersOnly, true},
+		"denied pool":        {Config{Roots: testRoots, PaidPeers: set(pool), Deny: set(pool), FreeDaily: 1, OpenDailyHard: true}, 403, msgPaidOnly, false},
+		// No members at all: every node has the quota of one credit, and used it.
 		"one credit a day": {Config{PaidPeers: set(pool), FreeDaily: 1}, 403, msgPaidOnly, true},
 	} {
 		c.cfg.Concurrency = 1
@@ -50,6 +54,12 @@ func TestRefusalSaysWhy(t *testing.T) {
 			strings.Contains(msg, "00:00") || !notAllowed(status, msg) {
 			t.Errorf("%s: %d %q", name, status, msg)
 		}
+	}
+	// A friend on the list who spent a real quota gets it back tomorrow.
+	f := testNode(t, t.Context(), Config{Allow: map[peer.ID]bool{stranger: true, pool: true}, PaidPeers: set(pool), Concurrency: 1, FreeDaily: 1000})
+	f.quota.Add("node:"+stranger.String(), 1000, now)
+	if status, msg, _ := f.admitWithAddr(stranger, "", "m", now, 0, 10); status != 429 || !strings.HasPrefix(msg, msgQuotaSpent) {
+		t.Errorf("listed friend past the quota: %d %q", status, msg)
 	}
 	// A free allowance that is really spent does come back.
 	n := testNode(t, t.Context(), Config{Roots: testRoots, Concurrency: 1, Open: true, OpenDaily: 100, OpenDailyHard: true, PaidPeers: set(pool)})
@@ -68,7 +78,8 @@ func TestNoFree(t *testing.T) {
 		{protocol.Terms{}, false},
 		{protocol.Terms{Allow: true}, true},
 		{protocol.Terms{Daily: 1, New: 1}, true},
-		{protocol.Terms{Daily: 5_000_000, New: 1}, true}, // nothing for a node it has not seen before
+		{protocol.Terms{Daily: 5_000_000, New: 1}, false},      // nothing today, but tomorrow
+		{protocol.Terms{Daily: 1, New: 1, Spare: true}, false}, // and more when it is idle
 		{protocol.Terms{Open: true, Daily: 5_000_000, New: 1_000_000}, false},
 	} {
 		if got := c.t.NoFree(); got != c.want {
@@ -118,7 +129,8 @@ func TestFreeServerFirst(t *testing.T) {
 	if c := n.candidates("m"); len(c) != 2 || c[0] != open {
 		t.Fatalf("candidates %v, want %v first", c, open)
 	}
-	n.peerMem.answered(closed, "m", time.Now())
+	// Having answered once, however long ago, it is ranked like any other.
+	n.peerMem.answered(closed, "m", time.Now().Add(-2*answeredRecently))
 	if c := n.candidates("m"); c[0] != closed {
 		t.Fatalf("candidates %v, want %v first", c, closed)
 	}
@@ -154,9 +166,41 @@ func TestOldSellerAndSimilarModel(t *testing.T) {
 	}
 	got, _, body, _ := ask(t, gatewayOf(t, client), chatPath, strings.Replace(chatBody, `"m"`, `"big-1214-uncensored"`, 1))
 	msg := errorMessage(t, body)
-	if got != 429 || strings.Contains(msg, "00:00") || !strings.Contains(msg, protocol.PoolURL) ||
+	if got != 403 || strings.Contains(msg, "00:00") || !strings.Contains(msg, protocol.PoolURL) ||
 		!strings.HasSuffix(msg, "recently: tee/x/big-1214-uncensored, a-tiny") {
 		t.Fatalf("got %d %q", got, msg)
+	}
+}
+
+// TestNoPlainAdviceForSealed: when a sealed model fails, the error names no model
+// that would get the prompt in the clear.
+func TestNoPlainAdviceForSealed(t *testing.T) {
+	t.Parallel()
+	n := testNode(t, t.Context(), Config{})
+	p, q := randomPeer(t), randomPeer(t)
+	n.remember(p, protocol.Announce{Models: []string{"x/deep-flash"}, Max: 1})
+	n.peerMem.answered(p, "x/deep-flash", time.Now())
+	if msg := n.instead("tee/x/deep-flash"); strings.Contains(msg, "x/deep-flash") || !strings.Contains(msg, "not encrypted") {
+		t.Fatalf("%q", msg)
+	}
+	n.remember(q, protocol.Announce{Models: []string{"other"}, Sealed: []string{"other"}, Max: 1})
+	n.peerMem.answered(q, "tee/other", time.Now())
+	if msg := n.instead("tee/x/deep-flash"); !strings.HasSuffix(msg, "recently: tee/other") {
+		t.Fatalf("%q", msg)
+	}
+}
+
+// TestFreeServerHeardWhileRefused: a new node that knows only a seller asks a
+// server that announces during the refusal before it gives up.
+func TestFreeServerHeardWhileRefused(t *testing.T) {
+	t.Parallel()
+	client := clientNode(t)
+	addScriptedPeer(t, client, "m", 1, func(s network.Stream, req inferReq) {
+		addScriptedPeer(t, client, "m", 1, honestAnswer)
+		refuseWith(403, msgPaidOnly)(s, req)
+	})
+	if got, _, body, err := ask(t, gatewayOf(t, client), chatPath, chatBody); err != nil || got != 200 {
+		t.Fatalf("got %d %q, %v", got, body, err)
 	}
 }
 

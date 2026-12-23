@@ -54,7 +54,7 @@ type listedModel struct {
 // modelResult is what one model did with a short request.
 type modelResult struct {
 	listedModel
-	State string `json:"state,omitempty"` // with --test "ok", "busy", "slow", "spent", "not_free", "refused", "unreachable", "failed" or "untested"; without it, what the node expects
+	State string `json:"state,omitempty"` // with --test "ok", "busy", "slow", "spent", "invite", "not_free", "refused", "unreachable", "failed" or "untested"; without it, what the node expects
 	MS    int64  `json:"ms,omitempty"`
 	As    string `json:"answers_as,omitempty"` // the model name in the answer, when it is another one
 }
@@ -153,9 +153,6 @@ func testModels(listed []listedModel, ask func(ctx context.Context, id string) (
 				ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 				state, as, took := ask(ctx, m.ID)
 				cancel()
-				if state != "ok" && m.Listed == "not_free" {
-					state = "not_free" // the reason that stands, however it failed
-				}
 				r.State = state
 				if state == "ok" {
 					r.MS = took.Milliseconds()
@@ -164,8 +161,11 @@ func testModels(listed []listedModel, ask func(ctx context.Context, id string) (
 					}
 				}
 				if state != "unreachable" {
-					return
+					break
 				}
+			}
+			if m.Listed == "not_free" && (r.State == "unreachable" || r.State == "failed") {
+				r.State = "not_free" // the reason that would stand if it did not fail
 			}
 		})
 	}
@@ -227,6 +227,8 @@ func askModel(ctx context.Context, gateway, key, model string) (state, as string
 		return "busy", "", 0
 	case resp.StatusCode == 403 && strings.Contains(v.Error.Message, "declines requests from this peer"):
 		return "refused", "", 0
+	case resp.StatusCode == 403 && strings.Contains(v.Error.Message, "serves only invited nodes"):
+		return "invite", "", 0
 	case resp.StatusCode == 403 && strings.Contains(v.Error.Message, "not allowed: "):
 		return "not_free", "", 0
 	case strings.Contains(v.Error.Message, "failed to dial"):
@@ -279,6 +281,7 @@ func describeModels(results []modelResult, tested bool) string {
 		"slow":        fmt.Sprintf("no answer within %d s, most likely queued behind others", int(testTimeout.Seconds())),
 		"spent":       "its free tokens for today are used up; they come back at 00:00 UTC",
 		"not_free":    notFreeText,
+		"invite":      "its servers answer only invited nodes: ask a member for an invite",
 		"refused":     "its owner refuses this node",
 		"unreachable": "online, but it cannot be reached from here",
 		"failed":      "reached, but it gave no answer",
@@ -292,6 +295,7 @@ func describeModels(results []modelResult, tested bool) string {
 		{"Works now:", []string{"ok"}},
 		{"Busy, may work in a minute:", []string{"busy", "slow"}},
 		{"Free again at 00:00 UTC:", []string{"spent"}},
+		{"Needs an invite:", []string{"invite"}},
 		{"Not free:", []string{"not_free"}},
 		{"Do not use now:", []string{"refused", "unreachable", "failed", "untested"}},
 	} {

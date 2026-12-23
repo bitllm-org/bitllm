@@ -99,20 +99,18 @@ func (a Announce) FreeTerms() (Terms, bool) {
 	return t, true
 }
 
-// minFree is the smallest daily allowance, in credits, that buys an answer. A
-// server that sells its tokens states one credit a day, which buys none.
-const minFree = 10
+// MinFree is the smallest daily allowance, in credits, that counts as free
+// tokens. A server that only sells states one credit a day, which is spent with
+// the first answer.
+const MinFree = 10
 
-// NoFree reports whether t gives a node its owner does not know nothing for
-// free: the server answers only the nodes on its list, or its daily allowance
-// is too small for one answer. It is still a claim, and a node on the list, or
-// one that pays, is answered all the same: use it to order and to explain.
+// NoFree reports whether t has nothing for a node its owner does not know: the
+// server answers only the nodes on its list, or its daily allowance is a token
+// one, also for a node it has known for a day, and it does not serve past it.
+// It is still a claim, and a node on the list, or one that pays, is answered
+// all the same: use it to order and to explain, never to skip a server.
 func (t Terms) NoFree() bool {
-	day := t.Daily
-	if t.New > 0 {
-		day = t.New
-	}
-	return t.Allow || day > 0 && day < minFree
+	return t.Allow || !t.Spare && t.Daily > 0 && t.Daily < MinFree && t.New < MinFree
 }
 
 // PoolNode is the node of the pool at PoolURL, which sells tokens of servers

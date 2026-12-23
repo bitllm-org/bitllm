@@ -75,7 +75,7 @@ The published snapshot has one thing a node's own `GET /network` does not: a `pr
 
 `scripts/network-probe.py` sends each model a short request through the client node's gateway, as any
 user would. `state` is `ok`, `busy` (every server was full), `closed` (it
-answers only nodes that pay or that its owner listed) or `failed`, and `ms` is the time for a
+answers only nodes that pay, are invited or are on its list) or `failed`, and `ms` is the time for a
 16-token answer. A model that answered is asked again after about fifteen minutes, one that failed in
 the next run, and at most twelve are asked in a run.
 

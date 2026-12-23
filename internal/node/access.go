@@ -102,7 +102,7 @@ const (
 	msgUninvited  = "busy: this server serves uninvited nodes only when it is idle. Ask a member for an invite (bitllm invite), then link this node to your account"
 	// A server whose owner only sells, or only serves members. Both
 	// are final for this server: see notAllowed.
-	msgPaidOnly    = "not allowed: this server is paid only and gives no free tokens"
+	msgPaidOnly    = "not allowed: this server is paid only"
 	msgMembersOnly = "not allowed: this server serves only invited nodes. Ask a member for an invite (bitllm invite), then link this node to your account"
 
 	msgPoolSpent  = "this server's free capacity for today is used up. Try again after 00:00 UTC"
@@ -168,14 +168,27 @@ func notAllowedText(remote peer.ID) string {
 	return fmt.Sprintf("%s. Your node is %s; send that id to the owner to be added", msgNotAllowed, remote)
 }
 
+// sellsOnly reports whether the owner sells this server's tokens and gives
+// members no more than a token allowance either.
+func (n *Node) sellsOnly() bool {
+	return len(n.cfg.PaidPeers) > 0 && n.cfg.FreeDaily > 0 && n.cfg.FreeDaily < protocol.MinFree
+}
+
 // soldNote says where this server's tokens are sold, when its owner lets the
 // pool in: the next step for a node that is refused because it does not pay.
 func (n *Node) soldNote() string {
 	pool, err := peer.Decode(protocol.PoolNode)
-	if err != nil || !n.cfg.PaidPeers[pool] && !n.cfg.Allow[pool] {
+	are := "are"
+	switch {
+	case err != nil || n.cfg.Deny[pool]:
+		return ""
+	case n.cfg.PaidPeers[pool]:
+	case n.cfg.Allow[pool]:
+		are = "may be" // the owner let it in, and did not say that it pays
+	default:
 		return ""
 	}
-	return ". Its tokens are sold at " + protocol.PoolURL + " (GET /v1/models there lists the prices)"
+	return ". Its tokens " + are + " sold at " + protocol.PoolURL + " (GET /v1/models there lists the prices)"
 }
 
 // admit takes a serving slot for remote, or queues it, or says why not. The
@@ -256,10 +269,10 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 		n.refused.quota.Add(1)
 		switch {
 		case n.cfg.Open:
-		case len(n.cfg.PaidPeers) > 0:
+		case n.sellsOnly():
 			return 403, n.quotaMsg(msgPaidOnly + n.soldNote()), a
 		default:
-			return 403, n.quotaMsg(msgMembersOnly), a
+			return 403, n.quotaMsg(msgMembersOnly + n.soldNote()), a
 		}
 		return 429, n.quotaMsg(msgPoolSpent), a
 	}
@@ -313,7 +326,7 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 		if throttled {
 			n.refused.throttled.Add(1)
 		}
-		if len(n.cfg.PaidPeers) > 0 && n.freeTerms().NoFree() {
+		if n.sellsOnly() && t.limit < protocol.MinFree {
 			return 403, n.quotaMsg(msgPaidOnly + n.soldNote()), a
 		}
 		return 429, n.quotaMsg(msgQuotaSpent), a

@@ -247,15 +247,14 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 			}
 			shortest(m, a.Context[strings.TrimPrefix(m, protocol.SealedPrefix)])
 			state := unknown
-			t, _ := a.FreeTerms()
-			cooling, recent := n.peerMem.rank(p, m, now)
+			_, recent := n.peerMem.rank(p, m, now)
 			switch {
-			case recent && !cooling:
-				state = answered
-			case t.NoFree():
+			case n.closedTo(p, a, m):
 				state = notFree
 			case n.peerMem.failing(p, m, now):
 				state = failing
+			case recent:
+				state = answered
 			}
 			if best, ok := seen[m]; !ok || state < best {
 				seen[m] = state
@@ -597,7 +596,7 @@ func (n *Node) complete(path string) http.HandlerFunc {
 				// A node that just started may know only the first server it
 				// heard of, and that one may be out of reach. Others can
 				// announce while we wait on it: ask those before giving up.
-				if tried > 0 && !busy && time.Now().Before(deadline) && r.Context().Err() == nil {
+				if (tried > 0 && !busy || tried == 0 && denied != nil) && time.Now().Before(deadline) && r.Context().Err() == nil {
 					if c := heardSince(only(n.candidates(offer)), known); len(c) > 0 {
 						cands = c
 						continue
@@ -625,12 +624,12 @@ func (n *Node) complete(path string) http.HandlerFunc {
 		}
 		var pe *peerError
 		if errors.As(last, &pe) {
-			msg := "all peers refused: " + refusalText(pe)
-			if pe.status == 429 && !isBusy(pe.status, pe.msg) && n.allClosed(offer) {
-				// Its quota message, from a version that did not know better,
-				// would send the user back tomorrow for nothing.
-				msg = "all peers refused: " + msgClosed
+			if rest, ok := strings.CutPrefix(pe.msg, msgPoolSpent); ok && n.allClosed(offer) {
+				// A seller on a version before v0.8.26 blames today's quota,
+				// which would send the user back tomorrow for nothing.
+				pe = &peerError{status: 403, msg: msgNoFree + msgClosed + rest}
 			}
+			msg := "all peers refused: " + refusalText(pe)
 			// A refusal of the request itself is the same everywhere; any other
 			// one leaves the user looking for a model that does answer.
 			if st := peerStatus(pe.status); st == 403 || st == 429 || st >= 500 {
@@ -642,7 +641,7 @@ func (n *Node) complete(path string) http.HandlerFunc {
 			// reading this needs to know what to do.
 			next := "; it is online but cannot be reached from here right now, so wait a minute or use another model"
 			if n.allClosed(offer) {
-				next = "; waiting will not help, " + msgClosed
+				next = "; also, " + msgClosed
 			}
 			gatewayErr(w, path, 502, "all peers failed: failed to dial any server for "+req.Model+next+n.instead(req.Model))
 		} else {
@@ -652,16 +651,19 @@ func (n *Node) complete(path string) http.HandlerFunc {
 }
 
 // msgClosed says what a server that states no free terms means for the user.
-const msgClosed = "this model's servers answer only nodes that pay or that their owner listed. Use another model, or see if " + protocol.PoolURL + " sells this one"
+const (
+	msgNoFree = "not allowed: "
+	msgClosed = "this model's servers say that they answer only nodes that pay or that their owner listed. If this node is neither, use another model, or see if " + protocol.PoolURL + " sells this one"
+)
 
-// allClosed reports whether every server of model says it gives nothing for free.
+// allClosed reports whether every server of model is closed to us, by closedTo.
 func (n *Node) allClosed(model string) bool {
 	found := false
-	for _, a := range n.alive() {
+	for p, a := range n.alive() {
 		if !slices.Contains(a.Models, model) {
 			continue
 		}
-		if t, _ := a.FreeTerms(); !t.NoFree() {
+		if !n.closedTo(p, a, model) {
 			return false
 		}
 		found = true
@@ -681,13 +683,16 @@ func refusalText(pe *peerError) string {
 
 // instead ends an error about model with what to use in its place: up to three
 // models that answered this node within the last hour, the ones with the most
-// similar names first, or how to find one.
+// similar names first, or how to find one. In place of a sealed model it names
+// only sealed ones: whoever follows it must not end up sending in the clear.
 func (n *Node) instead(model string) string {
 	now := time.Now()
+	sealed := strings.HasPrefix(model, protocol.SealedPrefix)
 	var names []string
 	for p, a := range n.alive() {
 		for _, m := range a.Models {
-			if m == model || slices.Contains(names, m) || !protocol.ValidModelName(m) {
+			if m == model || slices.Contains(names, m) || !protocol.ValidModelName(m) ||
+				sealed && !strings.HasPrefix(m, protocol.SealedPrefix) {
 				continue
 			}
 			if cooling, recent := n.peerMem.rank(p, m, now); recent && !cooling {
@@ -696,6 +701,9 @@ func (n *Node) instead(model string) string {
 		}
 	}
 	if len(names) == 0 {
+		if sealed {
+			return ". Another tee/ model may answer: bitllm models --test shows which. Names without tee/ are not encrypted"
+		}
 		return ". To see which models answer now, run: bitllm models --test (or read https://bitllm.org/models.txt)"
 	}
 	parts := func(s string) []string {
@@ -703,8 +711,9 @@ func (n *Node) instead(model string) string {
 	}
 	want := parts(model)
 	alike := func(s string) (shared int) {
-		for _, w := range parts(s) {
-			if slices.Contains(want, w) {
+		has := parts(s)
+		for i, w := range want {
+			if slices.Contains(has, w) && !slices.Contains(want[:i], w) {
 				shared++
 			}
 		}

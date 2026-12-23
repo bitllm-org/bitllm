@@ -10,7 +10,7 @@ node's gateway, as any user would, and writes the snapshot to OUT_FILE with
     "probe": {"at": "2026-12-15T20:00:00Z", "state": "ok", "ms": 1300}
 
 on each model it has tried. state is "ok", "busy" (every server was full),
-"closed" (it answers only nodes that pay or that the owner listed) or "failed". PREVIOUS_SNAPSHOT is the last published snapshot: a good result is
+"closed" (it answers only nodes that pay, are invited or are on its list) or "failed". PREVIOUS_SNAPSHOT is the last published snapshot: a good result is
 kept for PROBE_EVERY, so a model gets a few requests an hour and not one per
 snapshot. A missing or unreadable previous snapshot is the same as none.
 

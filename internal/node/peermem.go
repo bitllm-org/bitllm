@@ -127,6 +127,13 @@ func (pm *peerMemory) failing(p peer.ID, model string, now time.Time) bool {
 	return r.backoff > 0 && now.Sub(r.until) < answeredRecently
 }
 
+// answeredEver says whether p has ever answered us for model, as far as we recall.
+func (pm *peerMemory) answeredEver(p peer.ID, model string) bool {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	return !pm.m[peerModel{p, model}].okAt.IsZero()
+}
+
 // rank says whether p is in cooldown for model, and whether it answered recently.
 func (pm *peerMemory) rank(p peer.ID, model string, now time.Time) (cooling, recent bool) {
 	pm.mu.Lock()
