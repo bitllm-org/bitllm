@@ -456,6 +456,7 @@ footer .right { margin-left: auto; }
           <div class="list-head" aria-hidden="true"><span></span><span>model</span><span>availability</span></div>
           <div class="models" id="models" role="radiogroup" aria-label="Models on the network"><div class="empty">Looking for peers...</div></div>
         </div>
+        <p class="note" id="model-note" aria-live="polite"></p>
       </section>
 
       <section class="step" id="step-2">
@@ -492,7 +493,7 @@ footer .right { margin-left: auto; }
             <div class="result" id="result" aria-live="polite"><span class="dim">// no output yet</span></div>
           </div>
         </div>
-        <p class="note">The peer that serves a request can read it, so don't send secrets. Models you share yourself are answered by your own server and never leave this machine.</p>
+        <p class="note">The peer that serves a request can read it, unless the model is encrypted (its name starts with tee/), so don't send secrets. Models you share yourself are answered by your own server and never leave this machine.</p>
       </section>
 
       <div class="lower">
@@ -584,17 +585,33 @@ const shq = s => "'" + String(s).replace(/'/g, "'\\''") + "'";
 const jq = s => JSON.stringify(String(s));
 // The same rule as protocol.ValidModelName.
 const validName = id => typeof id === "string" && /^[A-Za-z0-9._:/@+=-]+$/.test(id) && id[0] !== "-";
-// model is what the snippets use. A name counts as a default only if it is ours
-// or canonical, and that goes for the one saved last time too. A click is a
-// choice, and stands for as long as the model is listed.
+// model is what the snippets use. A name counts as a default only if it is ours,
+// encrypted or canonical, and that goes for the one saved last time too. A click
+// is a choice, and stands for as long as the model is listed.
 let contexts = {}; // model -> context length, where its servers state one
 const STATE = {
   answered: `<span class="tag" title="It answered this node within the last hour">answers</span>`,
   failing: `<span class="tag" title="It did not answer when this node last asked">not answering</span>`,
   not_free: `<span class="tag" title="Its servers answer only nodes that pay or that the owner listed. api.bitllm.org has the prices of those it sells">not free</span>`,
 };
-let me = "", model = "", clicked = false, saved = "", modelsKey = "";
-try { saved = localStorage.getItem("bitllm-model") || ""; } catch {}
+// floor is how private the choice in use is (see reach). Only a click goes below
+// it: a page that moved from an encrypted model to a readable one on its own
+// would send the next prompt in the clear.
+let me = "", model = "", clicked = false, saved = "", modelsKey = "", floor = 0, last = "", moved = "", readers = new Map();
+try {
+  saved = localStorage.getItem("bitllm-model") || "";
+  floor = Math.min(2, Math.max(+localStorage.getItem("bitllm-floor") || 0, saved.startsWith("tee/") ? 1 : 0));
+} catch {}
+last = saved;
+
+// renderNote says who can read what is sent to the chosen model. It changes in
+// the same step as the choice.
+const WHO = ["Not encrypted: the host that answers can read your prompts.",
+  "Encrypted: your node checks the server's TEE and seals the text of your messages to it, so its host cannot read that. Parts of tool calls stay readable.",
+  "Your own model server answers this one. No other node sees it."];
+function renderNote() {
+  $("model-note").textContent = [moved, model && WHO[readers.get(model) || 0]].filter(Boolean).join(" ");
+}
 
 async function refresh() {
   try {
@@ -622,23 +639,36 @@ async function refresh() {
     const rows = models.data.filter(m => validName(m.id));
     const ids = rows.map(m => m.id);
     contexts = Object.fromEntries(rows.filter(m => Number.isSafeInteger(m.context_length) && m.context_length > 0).map(m => [m.id, m.context_length]));
-    const known = id => rows.some(m => m.id === id && (m.canonical === true || st.serving.includes(id)));
-    // Nor is one that will not answer: a new user's first request goes to it.
-    const usable = id => rows.some(m => m.id === id && m.state !== "not_free" && m.state !== "failing");
-    const trusted = id => known(id) && usable(id);
+    const row = id => rows.find(m => m.id === id);
+    // Who can read a prompt: nobody else (our own running server), only a TEE
+    // that the gateway checked, or the host that answers.
+    const reach = id => st.upstream_up && st.serving.includes(id) ? 2 : id.startsWith("tee/") ? 1 : 0;
+    // Neither a model that will not answer nor a stranger's plain name is a default.
+    const fits = id => row(id) && reach(id) >= floor && row(id).state !== "not_free" && row(id).state !== "failing" &&
+      (reach(id) > 0 || row(id).canonical === true);
     const before = model;
-    if (!(clicked && ids.includes(model)) && !trusted(model)) {
+    if (!(clicked && ids.includes(model) && reach(model) >= floor) && !fits(model)) {
       clicked = false;
-      // With no known name that is free, a sealed one: its host cannot read the request.
-      model = trusted(saved) ? saved : ids.find(trusted) || (model.startsWith("tee/") && usable(model) && model) || ids.find(id => id.startsWith("tee/") && usable(id)) || "";
+      model = fits(saved) ? saved : [2, 1, 0].map(r => ids.find(id => reach(id) === r && fits(id))).find(Boolean) || "";
+      // Say it: the snippet and the test button follow this choice.
+      if (last && model !== last) {
+        const why = reach(last) < floor && reach(last) === 0 && !last.startsWith("tee/") ? "is not served by your own server right now"
+          : !row(last) ? "is offline" : row(last).state === "not_free" ? "is not free"
+          : row(last).state === "failing" ? "did not answer" : "is an unverified name, so it needs a new click";
+        moved = `${last} ${why}. ` + (model ? `Changed to ${model}.` : "Nothing as private is available. Pick a model yourself, or wait.");
+      } else if (model) moved = "";
+      if (model) last = model;
     }
-    const key = JSON.stringify(rows) + st.serving.join();
+    if (model) floor = Math.max(floor, reach(model));
+    readers = new Map(ids.map(id => [id, reach(id)]));
+    renderNote();
+    const key = JSON.stringify(rows) + st.serving.join() + st.upstream_up;
     if (key !== modelsKey || model !== before) {
       modelsKey = key;
       $("models").innerHTML = rows.length ? rows.map(m => `
         <label class="model"><input type="radio" name="model" value="${esc(m.id)}" ${m.id === model ? "checked" : ""}>
           <span class="name">${esc(m.id)}</span>
-          <span class="meta">${st.serving.includes(m.id) ? `<span class="tag">yours</span>` : m.canonical === true ? "" : `<span class="tag">unverified name</span>`}${STATE[m.state] || ""}${m.nodes} node${m.nodes === 1 ? "" : "s"}</span></label>`).join("")
+          <span class="meta">${reach(m.id) === 2 ? `<span class="tag">yours</span>` : reach(m.id) === 1 ? `<span class="tag" title="Sealed to a TEE that your node checks before it sends anything">encrypted</span>` : m.canonical === true ? "" : `<span class="tag">unverified name</span>`}${STATE[m.state] || ""}${m.nodes} node${m.nodes === 1 ? "" : "s"}</span></label>`).join("")
         : `<div class="empty">No models on the network yet. Waiting for peers...</div>`;
       renderSnip();
     }
@@ -768,22 +798,27 @@ $("tabs").onclick = e => {
 $("models").onchange = e => {
   model = saved = e.target.value;
   clicked = true;
-  try { localStorage.setItem("bitllm-model", model); } catch {}
+  last = model;
+  moved = "";
+  floor = readers.get(model) || 0;
   renderSnip();
+  renderNote();
+  try { localStorage.setItem("bitllm-model", model); localStorage.setItem("bitllm-floor", floor); } catch {}
 };
 
 $("test").onclick = async () => {
   if (!model) { $("result").innerHTML = `<span class="bad">${$("models").querySelector("input") ? "Pick a model above first." : "No models on the network yet."}</span>`; return; }
+  const asked = model;
   $("test").disabled = true;
   $("result").textContent = "Waiting for an answer...";
   const t0 = performance.now();
   try {
     const r = await api("/v1/chat/completions", { method: "POST",
-      body: JSON.stringify({ model, max_tokens: 16, messages: [{ role: "user", content: "Reply with: ok" }] }) });
+      body: JSON.stringify({ model: asked, max_tokens: 16, messages: [{ role: "user", content: "Reply with: ok" }] }) });
     const j = await r.json();
     if (!r.ok) throw new Error((j.error && j.error.message) || r.statusText);
     const peer = r.headers.get("X-Bitllm-Peer");
-    $("result").innerHTML = `<span class="ok">It works.</span> ${((performance.now() - t0) / 1000).toFixed(1)} s, answered by ${peer ? "peer " + esc(short(peer)) : "your own server"}.`;
+    $("result").innerHTML = `<span class="ok">It works.</span> ${((performance.now() - t0) / 1000).toFixed(1)} s, ${esc(asked)} answered by ${peer ? "peer " + esc(short(peer)) : "your own server"}.`;
   } catch (e) {
     $("result").innerHTML = `<span class="bad">${esc(e.message)}</span>`;
   }
