@@ -414,6 +414,7 @@ footer .right { margin-left: auto; }
   .model:has(input:checked) .meta::before { content: "selected /"; }
   .big { font-size: 32px; }
 }
+  .note, .result { overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -493,7 +494,7 @@ footer .right { margin-left: auto; }
             <div class="result" id="result" aria-live="polite"><span class="dim">// no output yet</span></div>
           </div>
         </div>
-        <p class="note">The peer that serves a request can read it, unless the model is encrypted (its name starts with tee/), so don't send secrets. Models you share yourself are answered by your own server and never leave this machine.</p>
+        <p class="note">The peer that serves a request can read it, so don't send secrets. With an encrypted model (tee/) it cannot read your messages, but tools are only partly covered: see the line under the model list. Models you share yourself are answered by your own server, unless you run bitllm with --peer-fallback and that server is down.</p>
       </section>
 
       <div class="lower">
@@ -607,10 +608,11 @@ last = saved;
 // renderNote says who can read what is sent to the chosen model. It changes in
 // the same step as the choice.
 const WHO = ["Not encrypted: the host that answers can read your prompts.",
-  "Encrypted: your node checks the server's TEE and seals the text of your messages to it, so its host cannot read that. Parts of tool calls stay readable.",
+  "Encrypted: your node checks the server's TEE and seals the text of your messages to it, so its host cannot read that. The host can still read tool definitions and tool names, and with some servers everything in a tool call, such as commands and file contents.",
   "Your own model server answers this one. No other node sees it."];
 function renderNote() {
-  $("model-note").textContent = [moved, model && WHO[readers.get(model) || 0]].filter(Boolean).join(" ");
+  const text = [moved, model && WHO[readers.get(model) || 0]].filter(Boolean).join(" ");
+  if ($("model-note").textContent !== text) $("model-note").textContent = text; // screen readers repeat what is set
 }
 
 async function refresh() {
@@ -652,10 +654,10 @@ async function refresh() {
       model = fits(saved) ? saved : [2, 1, 0].map(r => ids.find(id => reach(id) === r && fits(id))).find(Boolean) || "";
       // Say it: the snippet and the test button follow this choice.
       if (last && model !== last) {
-        const why = reach(last) < floor && reach(last) === 0 && !last.startsWith("tee/") ? "is not served by your own server right now"
-          : !row(last) ? "is offline" : row(last).state === "not_free" ? "is not free"
-          : row(last).state === "failing" ? "did not answer" : "is an unverified name, so it needs a new click";
-        moved = `${last} ${why}. ` + (model ? `Changed to ${model}.` : "Nothing as private is available. Pick a model yourself, or wait.");
+        const why = reach(last) < floor && reach(last) === 0 && !last.startsWith("tee/") ? "was not served by your own server"
+          : !row(last) ? "went offline" : row(last).state === "not_free" ? "was not free"
+          : row(last).state === "failing" ? "did not answer" : "is not picked again without a click";
+        moved = `${last} ${why}. ` + (model ? `This page changed to ${model}.` : "No other model is picked for you: pick one yourself, or wait.");
       } else if (model) moved = "";
       if (model) last = model;
     }
@@ -795,7 +797,10 @@ $("tabs").onclick = e => {
   try { localStorage.setItem("bitllm-tab", k); } catch {}
   renderSnip();
 };
-$("models").onchange = e => {
+// A click, not a change: a click on the model that is already selected is a
+// choice too. Arrow keys send clicks as well.
+$("models").onclick = e => {
+  if (e.target.name !== "model") return;
   model = saved = e.target.value;
   clicked = true;
   last = model;
