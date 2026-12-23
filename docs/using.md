@@ -16,10 +16,13 @@ curl localhost:7778/queue              # slots, running jobs and the wait list
 
 No account is needed to use the network. `/v1/models` lists what is online right now, with the
 number of nodes serving each one and, when the servers state it, the `context_length`. Models that
-answered this node in the last hour come first, and ones that just failed come last. Online does
-not mean reachable: `bitllm models --test` sends each model a short request and says which answer
-(`--json` for a script, or name the models to test). Slot totals on the [network map](network-map.md) count a node
-once per model it serves, so adding up the models overstates capacity.
+answered this node in the last hour come first, then ones it has not tried, then ones that failed,
+and last the ones whose servers say they give nothing for free; within each group, more nodes go
+first. `state` says which it is: `answered`, `untested`, `failing` or `not_free`. Online does not
+mean reachable: `bitllm models --test` sends each model a short request and says which answer
+(`--json` for a script, or name the models to test). Slot totals on the [network
+map](network-map.md) count a node once per model it serves, so adding up the models overstates
+capacity.
 
 Open `http://127.0.0.1:7778` for a dashboard with copy-paste setup for your agent and a
 connection test. The gateway speaks both OpenAI (`/v1/chat/completions`, `/v1/completions`) and

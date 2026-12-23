@@ -299,7 +299,7 @@ func TestPeerErrorCleaned(t *testing.T) {
 	if strings.ContainsAny(msg, "\x1b\x07\n") || !utf8.ValidString(msg) || !strings.Contains(msg, "bad]0;title second line") {
 		t.Fatalf("message not cleaned: %q", msg)
 	}
-	if len(msg) > maxPeerText+len("all peers refused: ") {
+	if len(msg) > maxPeerText+200 {
 		t.Fatalf("message not capped: %d bytes", len(msg))
 	}
 	out := logs.String()

@@ -216,9 +216,11 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 			ctxLen[m] = c
 		}
 	}
-	// What this node saw last: a model that answered it goes first, and one
-	// whose every server just failed goes last.
-	const answered, unknown, failing = 0, 1, 2
+	// What a user of this node can expect: a model that answered it goes
+	// first, then one not tried yet, then one whose every server failed when
+	// last asked, then one whose every server says it gives nothing for free.
+	const answered, unknown, failing, notFree = 0, 1, 2, 3
+	stateNames := []string{"answered", "untested", "failing", "not_free"}
 	seen := map[string]int{}
 	own := n.contexts()
 	for _, m := range n.modelNames() {
@@ -245,10 +247,15 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 			}
 			shortest(m, a.Context[strings.TrimPrefix(m, protocol.SealedPrefix)])
 			state := unknown
-			if cooling, recent := n.peerMem.rank(p, m, now); cooling {
-				state = failing
-			} else if recent {
+			t, _ := a.FreeTerms()
+			cooling, recent := n.peerMem.rank(p, m, now)
+			switch {
+			case recent && !cooling:
 				state = answered
+			case t.NoFree():
+				state = notFree
+			case n.peerMem.failing(p, m, now):
+				state = failing
 			}
 			if best, ok := seen[m]; !ok || state < best {
 				seen[m] = state
@@ -267,12 +274,16 @@ func (n *Node) listModels(w http.ResponseWriter, r *http.Request) {
 		if a, b := seen[names[i]], seen[names[j]]; a != b {
 			return a < b
 		}
+		// Then the one with more servers, which is likelier to answer.
+		if a, b := nodes[names[i]], nodes[names[j]]; a != b {
+			return a > b
+		}
 		return names[i] < names[j]
 	})
 	data := []map[string]any{}
 	for _, m := range names {
 		_, canonical := models.Manifest[strings.TrimPrefix(m, protocol.SealedPrefix)]
-		entry := map[string]any{"id": m, "object": "model", "owned_by": "bitllm", "nodes": nodes[m], "canonical": canonical, "privacy": privacyOf(m)}
+		entry := map[string]any{"id": m, "object": "model", "owned_by": "bitllm", "nodes": nodes[m], "canonical": canonical, "privacy": privacyOf(m), "state": stateNames[seen[m]]}
 		if withPeers {
 			ps := peersOf[m]
 			sort.Strings(ps)
@@ -614,20 +625,63 @@ func (n *Node) complete(path string) http.HandlerFunc {
 		}
 		var pe *peerError
 		if errors.As(last, &pe) {
-			gatewayErr(w, path, peerStatus(pe.status), "all peers refused: "+cleanPeerText(pe.msg, maxPeerText))
+			msg := "all peers refused: " + refusalText(pe)
+			if pe.status == 429 && !isBusy(pe.status, pe.msg) && n.allClosed(offer) {
+				// Its quota message, from a version that did not know better,
+				// would send the user back tomorrow for nothing.
+				msg = "all peers refused: " + msgClosed
+			}
+			// A refusal of the request itself is the same everywhere; any other
+			// one leaves the user looking for a model that does answer.
+			if st := peerStatus(pe.status); st == 403 || st == 429 || st >= 500 {
+				msg += n.instead(req.Model)
+			}
+			gatewayErr(w, path, peerStatus(pe.status), msg)
 		} else if errors.Is(last, errDial) {
 			// The log has every address that was tried. The person or agent
 			// reading this needs to know what to do.
-			gatewayErr(w, path, 502, "all peers failed: failed to dial any server for "+req.Model+
-				"; it is online but cannot be reached from here right now, so wait a minute or use another model"+n.instead(req.Model))
+			next := "; it is online but cannot be reached from here right now, so wait a minute or use another model"
+			if n.allClosed(offer) {
+				next = "; waiting will not help, " + msgClosed
+			}
+			gatewayErr(w, path, 502, "all peers failed: failed to dial any server for "+req.Model+next+n.instead(req.Model))
 		} else {
 			gatewayErr(w, path, 502, "all peers failed: "+cleanPeerText(last.Error(), maxPeerText)+n.instead(req.Model))
 		}
 	}
 }
 
+// msgClosed says what a server that states no free terms means for the user.
+const msgClosed = "this model's servers answer only nodes that pay or that their owner listed. Use another model, or see if " + protocol.PoolURL + " sells this one"
+
+// allClosed reports whether every server of model says it gives nothing for free.
+func (n *Node) allClosed(model string) bool {
+	found := false
+	for _, a := range n.alive() {
+		if !slices.Contains(a.Models, model) {
+			continue
+		}
+		if t, _ := a.FreeTerms(); !t.NoFree() {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// refusalText is a peer's refusal as the local client reads it. A host whose own
+// model server fails passes that server's JSON on: only its message is of use.
+func refusalText(pe *peerError) string {
+	var v struct{ Error struct{ Message string } }
+	if peerStatus(pe.status) >= 500 && json.Unmarshal([]byte(pe.msg), &v) == nil && v.Error.Message != "" {
+		return "the model server behind this host says: " + cleanPeerText(v.Error.Message, maxPeerText)
+	}
+	return strings.TrimRight(cleanPeerText(pe.msg, maxPeerText), ". ")
+}
+
 // instead ends an error about model with what to use in its place: up to three
-// models that answered this node within the last hour, or how to find one.
+// models that answered this node within the last hour, the ones with the most
+// similar names first, or how to find one.
 func (n *Node) instead(model string) string {
 	now := time.Now()
 	var names []string
@@ -642,9 +696,26 @@ func (n *Node) instead(model string) string {
 		}
 	}
 	if len(names) == 0 {
-		return ". To see which models answer now, run: bitllm models --test"
+		return ". To see which models answer now, run: bitllm models --test (or read https://bitllm.org/models.txt)"
 	}
-	sort.Strings(names)
+	parts := func(s string) []string {
+		return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool { return strings.ContainsRune("/-_:.", r) })
+	}
+	want := parts(model)
+	alike := func(s string) (shared int) {
+		for _, w := range parts(s) {
+			if slices.Contains(want, w) {
+				shared++
+			}
+		}
+		return shared
+	}
+	sort.Slice(names, func(i, j int) bool {
+		if a, b := alike(names[i]), alike(names[j]); a != b {
+			return a > b
+		}
+		return names[i] < names[j]
+	})
 	return ". These answered recently: " + strings.Join(names[:min(len(names), 3)], ", ")
 }
 

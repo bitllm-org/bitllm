@@ -74,7 +74,7 @@ bitllm --upstream http://localhost:8000/v1 --concurrency 2
 - `--peer-fallback`：你自己的服务挂了时，用其他节点回答你分享的模型。那些节点能读到 prompt。
 - `--open-slots N`：配合 `--open`，没被邀请的节点最多同时占几个名额。默认是 `--concurrency` 的一半，至少 1 个。
 - `--open-daily N`：配合 `--open`，所有没被邀请的节点每个 UTC 日合计能用多少积分，用完后只能等空闲名额。默认 0，不限。
-- `--paid-peer PEER_ID`：替你的任务付钱的节点，比如转售你模型的 pool。可重复。它的请求跳过所有免费限制（`--free-daily`、`--new-daily`、`--open-daily`、`--probation`），并且排在队列最前，免费流量用不掉它付过钱的部分。`--deny` 和 `throttle.txt` 仍然优先。节点不检查你有没有真的收到钱。
+- `--paid-peer PEER_ID`：替你的任务付钱的节点，比如转售你模型的 pool。可重复。它的请求跳过所有免费限制（`--free-daily`、`--new-daily`、`--open-daily`、`--probation`），并且排在队列最前，免费流量用不掉它付过钱的部分。`--deny` 和 `throttle.txt` 仍然优先。节点不检查你有没有真的收到钱。只卖不送的话，再加 `--free-daily 1 --new-daily 1 --open-daily-hard`，不要加 `--open`：别的节点会被告知这台服务器只收费，列表也会把它排在最后。
 - `--deny PEER_ID`：直接拒绝一个节点，在它拿到服务名额或用掉额度之前。可重复。要填节点 ID，不是收据里的假名。见 [docs/abuse.md](abuse.md)。
 - `--attribution-log`：为你签发的每张收据记下背后的节点，写在数据目录的 `attribution.jsonl`：节点 ID、地址、收据假名和 token 数，永远不记 prompt。默认关。
 - `--audit-every N`：配合 `--audit`，给一个节点发多少个真实请求后抽查一次。默认 50。
@@ -127,7 +127,7 @@ curl localhost:7778/status             # 节点 ID、连接、账本
 curl localhost:7778/queue              # 名额、正在跑的活和等待队列
 ```
 
-用网络不需要账号。`/v1/models` 列出此刻在线的模型、每个模型有几个节点在服务，以及服务方报告的上下文长度（`context_length`）。最近一小时回答过本节点的模型排在前面，刚失败的排在最后。在线不等于连得上：`bitllm models --test` 会给每个模型发一个很短的请求，告诉你哪些真的能用（脚本用 `--json`，也可以只写要测的模型名）。[网络地图](network-map.md)上的名额总数按模型计算：一个节点分享几个模型就被算几次，所以把各模型加起来会高估容量。
+用网络不需要账号。`/v1/models` 列出此刻在线的模型、每个模型有几个节点在服务，以及服务方报告的上下文长度（`context_length`）。最近一小时回答过本节点的模型排在前面，然后是还没试过的，再是上次没回答的，最后是服务方声明不提供免费额度的；同一组里节点多的在前。`state` 字段写明是哪一种：`answered`、`untested`、`failing` 或 `not_free`。在线不等于连得上：`bitllm models --test` 会给每个模型发一个很短的请求，告诉你哪些真的能用（脚本用 `--json`，也可以只写要测的模型名）。[网络地图](network-map.md)上的名额总数按模型计算：一个节点分享几个模型就被算几次，所以把各模型加起来会高估容量。
 
 打开 `http://127.0.0.1:7778` 有控制台：给你的 agent 的现成配置、连接测试。网关同时说 OpenAI（`/v1/chat/completions`、`/v1/completions`）和 Anthropic（`/v1/messages`），Claude Code 直接能用：
 

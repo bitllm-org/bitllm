@@ -196,7 +196,7 @@ main { padding-bottom: 4px; }
 .model:has(input:checked) { background: rgba(255, 255, 255, .045); border-left-color: var(--ink); }
 .model .name { font: 13px/1.45 var(--mono); overflow-wrap: anywhere; }
 .model:has(input:checked) .name { color: #fff; }
-.model .meta { display: flex; align-items: center; gap: 9px; font: 10.5px var(--mono); color: var(--sub); white-space: nowrap; }
+.model .meta { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 9px; font: 10.5px var(--mono); color: var(--sub); white-space: nowrap; }
 .model:has(input:checked) .meta::before { content: "selected"; color: var(--green); }
 .tag {
   padding: 1px 5px;
@@ -588,6 +588,11 @@ const validName = id => typeof id === "string" && /^[A-Za-z0-9._:/@+=-]+$/.test(
 // or canonical, and that goes for the one saved last time too. A click is a
 // choice, and stands for as long as the model is listed.
 let contexts = {}; // model -> context length, where its servers state one
+const STATE = {
+  answered: `<span class="tag" title="It answered this node within the last hour">answers</span>`,
+  failing: `<span class="tag" title="It did not answer when this node last asked">not answering</span>`,
+  not_free: `<span class="tag" title="Its servers answer only nodes that pay or that the owner listed. api.bitllm.org has the prices of those it sells">not free</span>`,
+};
 let me = "", model = "", clicked = false, saved = "", modelsKey = "";
 try { saved = localStorage.getItem("bitllm-model") || ""; } catch {}
 
@@ -617,11 +622,15 @@ async function refresh() {
     const rows = models.data.filter(m => validName(m.id));
     const ids = rows.map(m => m.id);
     contexts = Object.fromEntries(rows.filter(m => Number.isSafeInteger(m.context_length) && m.context_length > 0).map(m => [m.id, m.context_length]));
-    const trusted = id => rows.some(m => m.id === id && (m.canonical === true || st.serving.includes(id)));
+    const known = id => rows.some(m => m.id === id && (m.canonical === true || st.serving.includes(id)));
+    // Nor is one that will not answer: a new user's first request goes to it.
+    const usable = id => rows.some(m => m.id === id && m.state !== "not_free" && m.state !== "failing");
+    const trusted = id => known(id) && usable(id);
     const before = model;
     if (!(clicked && ids.includes(model)) && !trusted(model)) {
       clicked = false;
-      model = trusted(saved) ? saved : ids.find(trusted) || "";
+      // With no known name that is free, a sealed one: its host cannot read the request.
+      model = trusted(saved) ? saved : ids.find(trusted) || ids.find(id => id.startsWith("tee/") && usable(id)) || "";
     }
     const key = JSON.stringify(rows) + st.serving.join();
     if (key !== modelsKey || model !== before) {
@@ -629,7 +638,7 @@ async function refresh() {
       $("models").innerHTML = rows.length ? rows.map(m => `
         <label class="model"><input type="radio" name="model" value="${esc(m.id)}" ${m.id === model ? "checked" : ""}>
           <span class="name">${esc(m.id)}</span>
-          <span class="meta">${st.serving.includes(m.id) ? `<span class="tag">yours</span>` : m.canonical === true ? "" : `<span class="tag">unverified name</span>`}${m.nodes} node${m.nodes === 1 ? "" : "s"}</span></label>`).join("")
+          <span class="meta">${st.serving.includes(m.id) ? `<span class="tag">yours</span>` : m.canonical === true ? "" : `<span class="tag">unverified name</span>`}${STATE[m.state] || ""}${m.nodes} node${m.nodes === 1 ? "" : "s"}</span></label>`).join("")
         : `<div class="empty">No models on the network yet. Waiting for peers...</div>`;
       renderSnip();
     }

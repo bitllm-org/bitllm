@@ -52,6 +52,27 @@ func TestModelsTest(t *testing.T) {
 	}
 }
 
+// TestModelsNotFree: what is not free is not called busy, whatever its server
+// answered, but a model that does answer us works.
+func TestModelsNotFree(t *testing.T) {
+	listed := []listedModel{{ID: "ours", Listed: "not_free"}, {ID: "sold", Listed: "not_free"}, {ID: "spent", Listed: "untested"}}
+	got := testModels(listed, func(_ context.Context, id string) (string, string, time.Duration) {
+		return map[string]string{"ours": "ok", "sold": "unreachable", "spent": "spent"}[id], "", time.Second
+	})
+	text := describeModels(got, true)
+	at := -1
+	for _, want := range []string{"Works now:", "  ours", "Free again at 00:00 UTC:", "  spent", "Not free:", "  sold", "api.bitllm.org"} {
+		i := strings.Index(text, want)
+		if i <= at {
+			t.Fatalf("%q is missing or out of order in:\n%s", want, text)
+		}
+		at = i
+	}
+	if strings.Contains(text, "Busy") || strings.Contains(text, "Do not use now") {
+		t.Fatalf("text:\n%s", text)
+	}
+}
+
 func TestModelsTestIsCapped(t *testing.T) {
 	var listed []listedModel
 	for range testMaxModels + 5 {
@@ -80,6 +101,9 @@ func TestAskModel(t *testing.T) {
 		{200, `{"choices":[]}`, "failed", ""},
 		{200, `nonsense`, "failed", ""},
 		{429, `{"error":{"message":"busy"}}`, "busy", ""},
+		{429, `{"error":{"message":"all peers refused: this server's free capacity for today is used up. Try again after 00:00 UTC"}}`, "spent", ""},
+		{403, `{"error":{"message":"all peers refused: not allowed: this server is paid only"}}`, "not_free", ""},
+		{403, `{"error":{"message":"all peers refused: not allowed: this server declines requests from this peer"}}`, "refused", ""},
 		{502, `{"error":{"message":"all peers failed: failed to dial any server for m"}}`, "unreachable", ""},
 		{502, `{"error":{"message":"all peers refused: upstream unavailable"}}`, "failed", ""},
 	} {

@@ -118,6 +118,15 @@ func (pm *peerMemory) speed(p peer.ID, model string, now time.Time) float64 {
 	return r.tps
 }
 
+// failing says whether p's last word on model, within the last hour, was a
+// failure. It outlasts the cooldown, which only says when to ask p again.
+func (pm *peerMemory) failing(p peer.ID, model string, now time.Time) bool {
+	pm.mu.Lock()
+	defer pm.mu.Unlock()
+	r := pm.m[peerModel{p, model}]
+	return r.backoff > 0 && now.Sub(r.until) < answeredRecently
+}
+
 // rank says whether p is in cooldown for model, and whether it answered recently.
 func (pm *peerMemory) rank(p peer.ID, model string, now time.Time) (cooling, recent bool) {
 	pm.mu.Lock()

@@ -41,6 +41,11 @@ class Gateway(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path == "/v1/models":
+            if self.server.states is None:  # a node from before the field
+                return self.reply(404, {})
+            return self.reply(200, {"data": [{"id": m["id"], "state": self.server.states.get(m["id"], "untested")}
+                                             for m in self.server.models]})
         self.reply(200, {"cells": [], "nodes": 1, "models": self.server.models})
 
     def do_POST(self):
@@ -56,6 +61,7 @@ class Gateway(http.server.BaseHTTPRequestHandler):
 class ProbeTest(unittest.TestCase):
     def setUp(self):
         self.srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+        self.srv.states = None
         self.srv.asked, self.srv.answers, self.srv.prompts = collections.Counter(), {}, []
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.addCleanup(self.srv.server_close)
@@ -90,6 +96,15 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(self.srv.asked["good"], 2)
         self.assertEqual(self.srv.asked["broken"], 1)
         self.assertEqual(len(set(self.srv.prompts)), len(self.srv.prompts), "a repeated prompt can be answered from a cache")
+
+    def test_not_free_is_not_called_down(self):
+        dial = (502, {"error": {"message": "all peers failed: failed to dial any server for far"}})
+        self.srv.answers = {"list": (403, {"error": {"message": "all peers refused: not allowed: this server serves only"}}),
+                            "denied-by-sealing": (403, {"error": {"message": "all peers refused: no"}}), "far": dial}
+        self.srv.states = {"far": "not_free", "good": "not_free"}
+        got = self.run_probe(["list", "denied-by-sealing", "far", "good"])
+        self.assertEqual({k: v["state"] for k, v in got.items()},
+                         {"list": "closed", "denied-by-sealing": "failed", "far": "closed", "good": "ok"})
 
     def test_a_failure_on_a_full_server_is_busy(self):
         self.srv.answers = {"m": (502, {})}

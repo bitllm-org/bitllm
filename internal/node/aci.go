@@ -24,7 +24,7 @@ import (
 	p2pproto "github.com/libp2p/go-libp2p/core/protocol"
 )
 
-const msgSealedOnly = "this server takes only chat requests sealed to its TEE (end-to-end encrypted); update bitllm to use it"
+const msgSealedOnly = "this server takes only chat requests sealed to its TEE (end-to-end encrypted). Ask your own node for the model by its tee/ name; if GET /v1/models lists no such name, run bitllm update first"
 
 // msgOldServer is what a client says of a sealed server whose bitllm predates
 // E2EE v2.1: that server drops the request key, a header it does not know, and

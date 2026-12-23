@@ -49,7 +49,7 @@ def check(gateway, model, deadline):
     # Not "busy" for an unreached server: being turned away looks like this.
     if state == "failed" and free_slots(gateway, model) == 0:
         return True, "busy"
-    return False, {"unreached": "a new node cannot connect to its server"}.get(state, "no answer")
+    return False, {"closed": "its servers turn new nodes away", "unreached": "a new node cannot connect to its server"}.get(state, "no answer")
 
 
 def main(gateway, models):

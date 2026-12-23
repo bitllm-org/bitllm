@@ -170,7 +170,7 @@ func TestOldClientGetsRecentReceipts(t *testing.T) {
 }
 
 // TestModelListOrderAndContext: what answered goes first, what just failed goes
-// last, and the context is the shortest one stated.
+// last, more servers go first in between, and the context is the shortest one stated.
 func TestModelListOrderAndContext(t *testing.T) {
 	t.Parallel()
 	n := testNode(t, t.Context(), Config{})
@@ -196,7 +196,7 @@ func TestModelListOrderAndContext(t *testing.T) {
 			}
 		}
 	}
-	if got := strings.Join(ids, " "); got != "z-works m-new shared a-dead" {
+	if got := strings.Join(ids, " "); got != "z-works shared m-new a-dead" {
 		t.Fatalf("order: %s", got)
 	}
 }

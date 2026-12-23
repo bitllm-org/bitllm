@@ -1349,7 +1349,8 @@ func (n *Node) candidates(model string) []peer.ID {
 				}
 				cooling, recent := n.peerMem.rank(p, model, now)
 				tps := n.peerMem.speed(p, model, now)
-				cs = append(cs, cand{p, a.Free, a.Q, rtt, demoted, cooling, recent, tps})
+				t, _ := a.FreeTerms()
+				cs = append(cs, cand{p, a.Free, a.Q, rtt, demoted, cooling, recent, tps, t.NoFree() && !recent})
 				break
 			}
 		}
@@ -1383,6 +1384,7 @@ type cand struct {
 	cooling bool    // failed recently
 	recent  bool    // answered recently
 	tps     float64 // measured speed, tokens per second; 0 = unknown
+	closed  bool    // says it gives us nothing for free, and has not answered us lately
 }
 
 // band is c's speed band; higher is faster, and -1 is not measured.
@@ -1405,6 +1407,9 @@ func rankCands(cs []cand, explore bool) {
 	sort.SliceStable(cs, func(i, j int) bool {
 		if cs[i].cooling != cs[j].cooling {
 			return !cs[i].cooling
+		}
+		if cs[i].closed != cs[j].closed {
+			return !cs[i].closed
 		}
 		if cs[i].demoted != cs[j].demoted {
 			return !cs[i].demoted

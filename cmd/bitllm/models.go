@@ -48,12 +48,13 @@ type listedModel struct {
 	Nodes   int    `json:"nodes"`
 	Privacy string `json:"privacy"`
 	Context int    `json:"context_length,omitempty"`
+	Listed  string `json:"state,omitempty"` // what the node expects of it: "answered", "untested", "failing" or "not_free"
 }
 
 // modelResult is what one model did with a short request.
 type modelResult struct {
 	listedModel
-	State string `json:"state,omitempty"` // "ok", "busy", "slow", "unreachable", "failed" or "untested"
+	State string `json:"state,omitempty"` // with --test "ok", "busy", "slow", "spent", "not_free", "refused", "unreachable", "failed" or "untested"; without it, what the node expects
 	MS    int64  `json:"ms,omitempty"`
 	As    string `json:"answers_as,omitempty"` // the model name in the answer, when it is another one
 }
@@ -89,7 +90,7 @@ func modelsCmd(args []string) {
 		})
 	} else {
 		for _, m := range listed {
-			results = append(results, modelResult{listedModel: m})
+			results = append(results, modelResult{listedModel: m, State: m.Listed})
 		}
 	}
 	if *asJSON {
@@ -152,6 +153,9 @@ func testModels(listed []listedModel, ask func(ctx context.Context, id string) (
 				ctx, cancel := context.WithTimeout(context.Background(), testTimeout)
 				state, as, took := ask(ctx, m.ID)
 				cancel()
+				if state != "ok" && m.Listed == "not_free" {
+					state = "not_free" // the reason that stands, however it failed
+				}
 				r.State = state
 				if state == "ok" {
 					r.MS = took.Milliseconds()
@@ -217,8 +221,14 @@ func askModel(ctx context.Context, gateway, key, model string) (state, as string
 	switch {
 	case err != nil && ctx.Err() != nil:
 		return "slow", "", 0
+	case resp.StatusCode == 429 && strings.Contains(v.Error.Message, "00:00 UTC"):
+		return "spent", "", 0
 	case resp.StatusCode == 429:
 		return "busy", "", 0
+	case resp.StatusCode == 403 && strings.Contains(v.Error.Message, "declines requests from this peer"):
+		return "refused", "", 0
+	case resp.StatusCode == 403 && strings.Contains(v.Error.Message, "not allowed: "):
+		return "not_free", "", 0
 	case strings.Contains(v.Error.Message, "failed to dial"):
 		return "unreachable", "", 0
 	case bad || resp.StatusCode != 200 || len(v.Choices) == 0:
@@ -229,6 +239,9 @@ func askModel(ctx context.Context, gateway, key, model string) (state, as string
 	}
 	return "ok", as, took
 }
+
+// notFreeText says why a model is of no use to a node that does not pay.
+const notFreeText = "its servers answer only nodes that pay or that the owner listed; " + protocol.PoolURL + " has the prices of those it sells"
 
 // describeModels is what bitllm models prints.
 func describeModels(results []modelResult, tested bool) string {
@@ -250,8 +263,13 @@ func describeModels(results []modelResult, tested bool) string {
 		return out
 	}
 	if !tested {
+		note := map[string]string{"answered": "answered this node", "failing": "did not answer when last asked", "not_free": notFreeText}
 		for _, r := range results {
-			line(r, strings.Join(facts(r), ", "))
+			what := facts(r)
+			if s := note[r.State]; s != "" {
+				what = append(what, s)
+			}
+			line(r, strings.Join(what, ", "))
 		}
 		b.WriteString("\nbitllm models --test shows which of them answer.\n")
 		return b.String()
@@ -259,6 +277,9 @@ func describeModels(results []modelResult, tested bool) string {
 	why := map[string]string{
 		"busy":        "every slot is taken",
 		"slow":        fmt.Sprintf("no answer within %d s, most likely queued behind others", int(testTimeout.Seconds())),
+		"spent":       "its free tokens for today are used up; they come back at 00:00 UTC",
+		"not_free":    notFreeText,
+		"refused":     "its owner refuses this node",
 		"unreachable": "online, but it cannot be reached from here",
 		"failed":      "reached, but it gave no answer",
 		"untested":    "not tested, out of time",
@@ -270,7 +291,9 @@ func describeModels(results []modelResult, tested bool) string {
 	}{
 		{"Works now:", []string{"ok"}},
 		{"Busy, may work in a minute:", []string{"busy", "slow"}},
-		{"Do not use now:", []string{"unreachable", "failed", "untested"}},
+		{"Free again at 00:00 UTC:", []string{"spent"}},
+		{"Not free:", []string{"not_free"}},
+		{"Do not use now:", []string{"refused", "unreachable", "failed", "untested"}},
 	} {
 		first := true
 		for _, r := range results {
@@ -293,7 +316,7 @@ func describeModels(results []modelResult, tested bool) string {
 		}
 	}
 	if !working {
-		b.WriteString("\nNothing answered. Wait a minute and try again.\n")
+		b.WriteString("\nNothing answered. Wait a minute and try again, or see https://bitllm.org/models.txt for what answers elsewhere.\n")
 	}
 	return b.String()
 }
