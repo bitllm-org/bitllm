@@ -42,10 +42,13 @@ var peerWait = 15 * time.Second
 // New does not wait for the network, so right after a start the gateway may
 // not have heard of any peer yet. A request for a peer model made within
 // startupWindow of the start waits up to startupWait for a first candidate,
-// looking again every startupPoll.
+// looking again every startupPoll. When every server it has heard of is closed
+// to this node, it waits up to closedWait for one that is not: two servers of
+// one model were seen to show up as much as six seconds apart.
 var (
 	startupWindow = 30 * time.Second
 	startupWait   = 15 * time.Second
+	closedWait    = 8 * time.Second
 	startupPoll   = 250 * time.Millisecond
 )
 
@@ -435,6 +438,7 @@ func (n *Node) complete(path string) http.HandlerFunc {
 		for _, p := range cands {
 			known[p] = true
 		}
+		var closedBy time.Time // when to stop waiting for a server that is not closed
 		deadline := time.Now().Add(busyWait)
 		for {
 			busy, tried := true, 0
@@ -606,6 +610,18 @@ func (n *Node) complete(path string) http.HandlerFunc {
 						continue
 					}
 				}
+				// Only closed servers so far, on a node that has been up for
+				// seconds: the open ones may not have announced yet.
+				if tried == 0 && denied != nil && pinned == "" && time.Since(n.started) < startupWindow {
+					if closedBy.IsZero() {
+						closedBy = time.Now().Add(closedWait)
+					}
+					c := await(r.Context(), time.Until(closedBy), func() []peer.ID { return heardSince(n.candidates(offer), known) })
+					if len(c) > 0 {
+						cands = c
+						continue
+					}
+				}
 				break
 			}
 			// Everything we asked refused at once. Wait a little, then look
@@ -766,7 +782,13 @@ func askedLast(cands []peer.ID, asked map[peer.ID]bool) []peer.ID {
 // awaitCandidates looks for candidates until one shows up, startupWait runs
 // out or the request goes away.
 func (n *Node) awaitCandidates(ctx context.Context, model string) []peer.ID {
-	limit := time.NewTimer(startupWait)
+	return await(ctx, startupWait, func() []peer.ID { return n.candidates(model) })
+}
+
+// await asks find again and again, until it returns a server, wait runs out
+// or the request goes away.
+func await(ctx context.Context, wait time.Duration, find func() []peer.ID) []peer.ID {
+	limit := time.NewTimer(wait)
 	defer limit.Stop()
 	poll := time.NewTicker(startupPoll)
 	defer poll.Stop()
@@ -777,7 +799,7 @@ func (n *Node) awaitCandidates(ctx context.Context, model string) []peer.ID {
 		case <-limit.C:
 			return nil
 		case <-poll.C:
-			if c := n.candidates(model); len(c) > 0 {
+			if c := find(); len(c) > 0 {
 				return c
 			}
 		}

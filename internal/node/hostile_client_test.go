@@ -983,6 +983,61 @@ func TestStartupWait(t *testing.T) {
 	}
 }
 
+// A node that has heard only of closed servers since its start gives an open
+// one a moment to show up, and says no after that.
+func TestStartupWaitsPastClosedServers(t *testing.T) {
+	if closedWait != 8*time.Second {
+		t.Fatalf("wait %v", closedWait)
+	}
+	setVar(t, &startupPoll, 20*time.Millisecond)
+	closed := refuseWith(403, msgNotAllowed)
+	t.Run("an open one comes", func(t *testing.T) {
+		client := clientNode(t)
+		gw := gatewayOf(t, client)
+		first := addScriptedPeer(t, client, "m", 1, closed)
+		time.AfterFunc(100*time.Millisecond, func() { addScriptedPeer(t, client, "m", 1, closed) })
+		time.AfterFunc(300*time.Millisecond, func() { addScriptedPeer(t, client, "m", 1, honestAnswer) })
+		got, _, body, err := ask(t, gw, chatPath, chatBody)
+		if err != nil || got != 200 || first.streams.Load() != 1 {
+			t.Fatalf("got %d %q, %v, with %d streams at the closed one", got, body, err, first.streams.Load())
+		}
+	})
+	t.Run("only closed ones come", func(t *testing.T) {
+		setVar(t, &closedWait, 500*time.Millisecond)
+		client := clientNode(t)
+		gw := gatewayOf(t, client)
+		addScriptedPeer(t, client, "m", 1, closed)
+		time.AfterFunc(100*time.Millisecond, func() { addScriptedPeer(t, client, "m", 1, closed) })
+		start := time.Now()
+		got, _, body, _ := ask(t, gw, chatPath, chatBody)
+		if took := time.Since(start); got != 403 || took < 500*time.Millisecond || took > 5*time.Second {
+			t.Fatalf("got %d %q after %v", got, body, took)
+		}
+	})
+	t.Run("not long after a start", func(t *testing.T) {
+		setVar(t, &closedWait, time.Minute)
+		setVar(t, &startupWindow, 0)
+		client := clientNode(t)
+		gw := gatewayOf(t, client)
+		addScriptedPeer(t, client, "m", 1, closed)
+		if got, _, body, _ := ask(t, gw, chatPath, chatBody); got != 403 {
+			t.Fatalf("got %d %q", got, body)
+		}
+	})
+	t.Run("one named server", func(t *testing.T) {
+		setVar(t, &closedWait, time.Minute)
+		client := clientNode(t)
+		sp := addScriptedPeer(t, client, "m", 1, closed)
+		r := httptest.NewRequest("POST", chatPath, strings.NewReader(chatBody))
+		r.Header.Set(askPeerHeader, sp.id.String())
+		w := httptest.NewRecorder()
+		client.Gateway().ServeHTTP(w, r)
+		if w.Code != 403 {
+			t.Fatalf("got %d %q", w.Code, w.Body)
+		}
+	})
+}
+
 func TestStartupWaitEnds(t *testing.T) {
 	setVar(t, &startupPoll, 20*time.Millisecond)
 	t.Run("runs out", func(t *testing.T) {
