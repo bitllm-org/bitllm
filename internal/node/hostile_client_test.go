@@ -1192,6 +1192,7 @@ func TestBodyAtLimitReachesPeer(t *testing.T) {
 // The gateway's own errors on /v1/messages take Anthropic's shape; other paths
 // keep theirs. A 429 says when to come back, on either.
 func TestErrorShapes(t *testing.T) {
+	setVar(t, &closedWait, 100*time.Millisecond)
 	setVar(t, &busyWait, 100*time.Millisecond)
 	setVar(t, &busyBackoff, 10*time.Millisecond)
 	type doc struct {

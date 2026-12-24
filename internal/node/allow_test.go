@@ -43,7 +43,8 @@ func TestAllowAdmit(t *testing.T) {
 
 // TestAllowNetwork: a client not on a server's list is not left waiting. It
 // goes straight to another server for the model, and when the only server
-// refuses it, it gets the refusal at once instead of a minute of queueing.
+// refuses it, it gets the refusal at once instead of a minute of queueing (a
+// node that just started looks for other servers first: closedWait).
 func TestAllowNetwork(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -74,6 +75,7 @@ func TestAllowNetwork(t *testing.T) {
 	}
 
 	// Only the private server has solo: a clear 403 right away.
+	stranger.started = time.Now().Add(-time.Minute)
 	start := time.Now()
 	w = post(stranger, `{"model":"solo","messages":[]}`)
 	if w.Code != 403 || !strings.Contains(w.Body.String(), "not allowed") ||
