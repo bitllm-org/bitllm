@@ -438,6 +438,8 @@ func (n *Node) complete(path string) http.HandlerFunc {
 		for _, p := range cands {
 			known[p] = true
 		}
+		// A request that names one server never waits for others.
+		starting := pinned == "" && time.Since(n.started) < startupWindow
 		var closedBy time.Time // when to stop waiting for a server that is not closed
 		deadline := time.Now().Add(busyWait)
 		for {
@@ -612,11 +614,11 @@ func (n *Node) complete(path string) http.HandlerFunc {
 				}
 				// Only closed servers so far, on a node that has been up for
 				// seconds: the open ones may not have announced yet.
-				if tried == 0 && denied != nil && pinned == "" && time.Since(n.started) < startupWindow {
+				if tried == 0 && denied != nil && starting {
 					if closedBy.IsZero() {
 						closedBy = time.Now().Add(closedWait)
 					}
-					c := await(r.Context(), time.Until(closedBy), func() []peer.ID { return heardSince(n.candidates(offer), known) })
+					c := await(r.Context(), time.Until(closedBy), func() []peer.ID { return heardSince(only(n.candidates(offer)), known) })
 					if len(c) > 0 {
 						cands = c
 						continue

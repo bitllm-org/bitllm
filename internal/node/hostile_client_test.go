@@ -1003,15 +1003,28 @@ func TestStartupWaitsPastClosedServers(t *testing.T) {
 		}
 	})
 	t.Run("only closed ones come", func(t *testing.T) {
-		setVar(t, &closedWait, 500*time.Millisecond)
+		setVar(t, &closedWait, 700*time.Millisecond)
 		client := clientNode(t)
 		gw := gatewayOf(t, client)
 		addScriptedPeer(t, client, "m", 1, closed)
-		time.AfterFunc(100*time.Millisecond, func() { addScriptedPeer(t, client, "m", 1, closed) })
+		for i := range 6 { // the wait is one for all of them, not one each
+			time.AfterFunc(time.Duration(i+1)*300*time.Millisecond, func() { addScriptedPeer(t, client, "m", 1, closed) })
+		}
 		start := time.Now()
 		got, _, body, _ := ask(t, gw, chatPath, chatBody)
-		if took := time.Since(start); got != 403 || took < 500*time.Millisecond || took > 5*time.Second {
+		if took := time.Since(start); got != 403 || took < 700*time.Millisecond || took > 1700*time.Millisecond {
 			t.Fatalf("got %d %q after %v", got, body, took)
+		}
+	})
+	t.Run("the window ends while it waits", func(t *testing.T) {
+		client := clientNode(t)
+		gw := gatewayOf(t, client)
+		addScriptedPeer(t, client, "m", 1, closed)
+		client.started = time.Now().Add(-startupWindow + 400*time.Millisecond)
+		time.AfterFunc(600*time.Millisecond, func() { addScriptedPeer(t, client, "m", 1, closed) })
+		time.AfterFunc(900*time.Millisecond, func() { addScriptedPeer(t, client, "m", 1, honestAnswer) })
+		if got, _, body, _ := ask(t, gw, chatPath, chatBody); got != 200 {
+			t.Fatalf("got %d %q", got, body)
 		}
 	})
 	t.Run("not long after a start", func(t *testing.T) {
@@ -1028,12 +1041,14 @@ func TestStartupWaitsPastClosedServers(t *testing.T) {
 		setVar(t, &closedWait, time.Minute)
 		client := clientNode(t)
 		sp := addScriptedPeer(t, client, "m", 1, closed)
-		r := httptest.NewRequest("POST", chatPath, strings.NewReader(chatBody))
+		addScriptedPeer(t, client, "m", 1, honestAnswer) // must not answer for the named one
+		r := gwReq("POST", chatPath, strings.NewReader(chatBody))
 		r.Header.Set(askPeerHeader, sp.id.String())
 		w := httptest.NewRecorder()
+		start := time.Now()
 		client.Gateway().ServeHTTP(w, r)
-		if w.Code != 403 {
-			t.Fatalf("got %d %q", w.Code, w.Body)
+		if w.Code != 403 || sp.streams.Load() != 1 || time.Since(start) > 10*time.Second {
+			t.Fatalf("got %d %q after %v, with %d streams", w.Code, w.Body, time.Since(start), sp.streams.Load())
 		}
 	})
 }
