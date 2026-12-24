@@ -983,6 +983,76 @@ func TestStartupWait(t *testing.T) {
 	}
 }
 
+// A node that has heard only of closed servers since its start gives an open
+// one a moment to show up, and says no after that.
+func TestStartupWaitsPastClosedServers(t *testing.T) {
+	if closedWait != 8*time.Second {
+		t.Fatalf("wait %v", closedWait)
+	}
+	setVar(t, &startupPoll, 20*time.Millisecond)
+	closed := refuseWith(403, msgNotAllowed)
+	t.Run("an open one comes", func(t *testing.T) {
+		client := clientNode(t)
+		gw := gatewayOf(t, client)
+		first := addScriptedPeer(t, client, "m", 1, closed)
+		time.AfterFunc(100*time.Millisecond, func() { addScriptedPeer(t, client, "m", 1, closed) })
+		time.AfterFunc(300*time.Millisecond, func() { addScriptedPeer(t, client, "m", 1, honestAnswer) })
+		got, _, body, err := ask(t, gw, chatPath, chatBody)
+		if err != nil || got != 200 || first.streams.Load() != 1 {
+			t.Fatalf("got %d %q, %v, with %d streams at the closed one", got, body, err, first.streams.Load())
+		}
+	})
+	t.Run("only closed ones come", func(t *testing.T) {
+		setVar(t, &closedWait, 700*time.Millisecond)
+		client := clientNode(t)
+		gw := gatewayOf(t, client)
+		addScriptedPeer(t, client, "m", 1, closed)
+		for i := range 6 { // the wait is one for all of them, not one each
+			time.AfterFunc(time.Duration(i+1)*300*time.Millisecond, func() { addScriptedPeer(t, client, "m", 1, closed) })
+		}
+		start := time.Now()
+		got, _, body, _ := ask(t, gw, chatPath, chatBody)
+		if took := time.Since(start); got != 403 || took < 700*time.Millisecond || took > 1700*time.Millisecond {
+			t.Fatalf("got %d %q after %v", got, body, took)
+		}
+	})
+	t.Run("the window ends while it waits", func(t *testing.T) {
+		client := clientNode(t)
+		gw := gatewayOf(t, client)
+		addScriptedPeer(t, client, "m", 1, closed)
+		client.started = time.Now().Add(-startupWindow + 400*time.Millisecond)
+		time.AfterFunc(600*time.Millisecond, func() { addScriptedPeer(t, client, "m", 1, closed) })
+		time.AfterFunc(900*time.Millisecond, func() { addScriptedPeer(t, client, "m", 1, honestAnswer) })
+		if got, _, body, _ := ask(t, gw, chatPath, chatBody); got != 200 {
+			t.Fatalf("got %d %q", got, body)
+		}
+	})
+	t.Run("not long after a start", func(t *testing.T) {
+		setVar(t, &closedWait, time.Minute)
+		setVar(t, &startupWindow, 0)
+		client := clientNode(t)
+		gw := gatewayOf(t, client)
+		addScriptedPeer(t, client, "m", 1, closed)
+		if got, _, body, _ := ask(t, gw, chatPath, chatBody); got != 403 {
+			t.Fatalf("got %d %q", got, body)
+		}
+	})
+	t.Run("one named server", func(t *testing.T) {
+		setVar(t, &closedWait, time.Minute)
+		client := clientNode(t)
+		sp := addScriptedPeer(t, client, "m", 1, closed)
+		addScriptedPeer(t, client, "m", 1, honestAnswer) // must not answer for the named one
+		r := gwReq("POST", chatPath, strings.NewReader(chatBody))
+		r.Header.Set(askPeerHeader, sp.id.String())
+		w := httptest.NewRecorder()
+		start := time.Now()
+		client.Gateway().ServeHTTP(w, r)
+		if w.Code != 403 || sp.streams.Load() != 1 || time.Since(start) > 10*time.Second {
+			t.Fatalf("got %d %q after %v, with %d streams", w.Code, w.Body, time.Since(start), sp.streams.Load())
+		}
+	})
+}
+
 func TestStartupWaitEnds(t *testing.T) {
 	setVar(t, &startupPoll, 20*time.Millisecond)
 	t.Run("runs out", func(t *testing.T) {
@@ -1137,6 +1207,7 @@ func TestBodyAtLimitReachesPeer(t *testing.T) {
 // The gateway's own errors on /v1/messages take Anthropic's shape; other paths
 // keep theirs. A 429 says when to come back, on either.
 func TestErrorShapes(t *testing.T) {
+	setVar(t, &closedWait, 100*time.Millisecond)
 	setVar(t, &busyWait, 100*time.Millisecond)
 	setVar(t, &busyBackoff, 10*time.Millisecond)
 	type doc struct {

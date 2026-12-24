@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -619,6 +620,10 @@ func main() {
 	}
 	ln, err := net.Listen("tcp", gateway)
 	if err != nil {
+		// 10048 is WSAEADDRINUSE, which Windows returns instead.
+		if errors.Is(err, syscall.EADDRINUSE) || errors.Is(err, syscall.Errno(10048)) {
+			log.Fatalf("%s is taken, so this node stops. If BitLLM runs there already, use that one: `bitllm models` shows what it can reach. For a second node, give it its own --gateway, --port and --data", gateway)
+		}
 		log.Fatal(err)
 	}
 	if upd != nil {
