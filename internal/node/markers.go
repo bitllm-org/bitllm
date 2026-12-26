@@ -71,8 +71,15 @@ func (n *Node) markerHit(body []byte) string {
 	return ""
 }
 
-// denyForMarker appends remote to deny.txt, once.
+// denyForMarker appends remote to deny.txt, once. A paid peer is never
+// written: it is a pool gateway carrying many buyers, so one buyer's marker
+// would cut every buyer off. Its request is still refused; banning the buyer
+// is the gateway's job, by key.
 func (n *Node) denyForMarker(remote peer.ID, marker string) {
+	if n.cfg.PaidPeers[remote] {
+		log.Printf("deny marker %q: refused a request from paid peer %s, peer not denied", marker, remote)
+		return
+	}
 	m := &n.markers
 	m.mu.Lock()
 	done := m.written[remote]

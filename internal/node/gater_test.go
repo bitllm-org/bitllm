@@ -123,6 +123,23 @@ func TestDenyMarker(t *testing.T) {
 	}
 }
 
+// A marker from a paid peer (a pool gateway) must not deny the gateway: that
+// would cut off every buyer behind it for one buyer's request.
+func TestDenyMarkerSparesPaidPeer(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pool := randomPeer(t)
+	n := testNode(t, ctx, Config{PaidPeers: map[peer.ID]bool{pool: true}})
+	n.denyForMarker(pool, "sheerid-svc")
+	n.denyFile.mu.Lock()
+	n.denyFile.checked = n.denyFile.checked.AddDate(-1, 0, 0)
+	n.denyFile.mu.Unlock()
+	if n.fileDenied(pool, "") {
+		t.Fatal("marker hit denied the paid peer")
+	}
+}
+
 // End to end: with the client's address in deny.txt the host refuses the
 // connection itself; take the line out and the same client connects.
 func TestDenyGaterLive(t *testing.T) {
