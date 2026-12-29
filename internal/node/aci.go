@@ -617,19 +617,18 @@ func sealedModel(asked string) (offer, wire string, sealed bool) {
 // only sealed is listed as tee/<model>. Every later choice (who may answer a
 // request, what GET /v1/models and GET /network list) then keeps the sealed and
 // the plain servers of one model name apart.
+// A model named twice is one model.
 func offered(a protocol.Announce) protocol.Announce {
-	var out []string
-	for i, m := range a.Models {
+	out := make([]string, 0, len(a.Models))
+	for _, m := range a.Models {
 		if slices.Contains(a.Sealed, m) || legacySealed[m] {
-			if out == nil {
-				out = slices.Clone(a.Models)
-			}
-			out[i] = protocol.SealedPrefix + m
+			m = protocol.SealedPrefix + m
+		}
+		if !slices.Contains(out, m) {
+			out = append(out, m)
 		}
 	}
-	if out != nil {
-		a.Models = out
-	}
+	a.Models = out
 	return a
 }
 

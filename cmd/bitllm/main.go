@@ -184,7 +184,7 @@ func gatewayExposed(addr string) bool {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return !ip.IsLoopback()
 	}
-	return host != "localhost"
+	return !strings.EqualFold(host, "localhost")
 }
 
 // concurrencyWarning is for values announces cannot carry: peers drop this

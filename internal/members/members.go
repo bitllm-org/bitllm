@@ -197,10 +197,13 @@ func (m *Members) Check(it Item) error {
 		if !m.Enabled() {
 			return nil
 		}
-		ms := m.Compute()
+		since := map[string]inviteKey{}
+		ms := m.compute(since)
 		switch lim := ms.InviteLimit(i.Inviter); {
 		case !ms.Member[i.Inviter]:
 			return fmt.Errorf("%s is not a member, so its invites do not count", account.ChecksumAddress(i.Inviter))
+		case tooEarly(i, since):
+			return fmt.Errorf("this invite is dated before %s became a member, so it does not count: check this computer's clock and invite again", account.ChecksumAddress(i.Inviter))
 		case lim >= 0 && ms.Used[i.Inviter] >= lim:
 			return fmt.Errorf("%s has used all %d invites", account.ChecksumAddress(i.Inviter), lim)
 		case ms.Member[i.Invitee]:
@@ -374,6 +377,14 @@ func (a inviteKey) before(b inviteKey) bool {
 
 func keyOf(i *Invite) inviteKey { return inviteKey{i.Time, i.id()} }
 
+// tooEarly reports whether an invite is dated before the one that made its inviter
+// a member (since), so that Compute skips it. Only invites that count are stored:
+// an early one would hold the place of a later one for the same account.
+func tooEarly(i *Invite, since map[string]inviteKey) bool {
+	member, invited := since[i.Inviter]
+	return invited && keyOf(i).before(member)
+}
+
 // batchState is the member set during a batch, kept current without a Compute
 // per item. An invite's effect can be worked out from the result of the last
 // Compute unless it would change what a later invite did, and only then does the
@@ -412,7 +423,7 @@ func (b *batchState) applyInvite(i *Invite) bool {
 	b.load()
 	ms := b.ms
 	if lim := ms.InviteLimit(i.Inviter); !ms.Member[i.Inviter] || (lim >= 0 && ms.Used[i.Inviter] >= lim) ||
-		ms.Member[i.Invitee] || ms.revoked[i.Invitee] {
+		ms.Member[i.Invitee] || ms.revoked[i.Invitee] || tooEarly(i, b.since) {
 		return false
 	}
 	m.mu.Lock()
@@ -421,9 +432,7 @@ func (b *batchState) applyInvite(i *Invite) bool {
 	if !ok {
 		return false
 	}
-	switch since, invited := b.since[i.Inviter]; {
-	case invited && keyOf(i).before(since):
-		// Dated before its inviter was a member, so Compute skips it.
+	switch {
 	case b.inviters[i.Invitee]:
 		// The invitee has invites of its own stored that did not count until now.
 		b.ms = nil

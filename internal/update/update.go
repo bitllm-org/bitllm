@@ -665,6 +665,12 @@ func (r *Runner) install(ctx context.Context) string {
 		r.logf("update: the saved release names asset %q, not %q; not installing", st.Asset, AssetName())
 		return ""
 	}
+	// "bitllm update" may have installed it while this node ran, or this node
+	// stopped right after Swap. Swapping it in again would put this release in
+	// PrevPath too, and leave nothing to go back to.
+	if fileIs(r.Executable, st.Sha256) && runsAs(ctx, r.Executable, st.Latest) == nil {
+		return r.installed(st)
+	}
 	rel := Release{Tag: st.Latest, Asset: st.Asset, Sha256: st.Sha256, Signature: st.Signature}
 	path, err := r.Client.Fetch(ctx, rel, filepath.Dir(r.Executable))
 	r.setFailed(err)
@@ -672,12 +678,22 @@ func (r *Runner) install(ctx context.Context) string {
 		r.logf("update: %v", err)
 		return ""
 	}
+	if fileIs(r.Executable, st.Sha256) && runsAs(ctx, r.Executable, st.Latest) == nil { // or during the download
+		os.Remove(path)
+		return r.installed(st)
+	}
 	if err := Swap(path, r.Executable); err != nil {
 		os.Remove(path)
 		r.setFailed(fmt.Errorf("cannot replace %s: %w", r.Executable, err))
 		r.logf("update: cannot replace %s: %v", r.Executable, err)
 		return ""
 	}
+	return r.installed(st)
+}
+
+// installed records that the file on disk is st.Latest, whose next start is
+// counted, and returns its tag.
+func (r *Runner) installed(st state) string {
 	st.Applied = st.Latest
 	r.saveCheck(st)
 	r.markPending(st.Latest)
@@ -688,6 +704,20 @@ func (r *Runner) install(ctx context.Context) string {
 		r.logf("update: %s installed, restarting when idle", st.Latest)
 	}
 	return st.Latest
+}
+
+// fileIs reports whether the file at path has this SHA-256.
+func fileIs(path, sum string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false
+	}
+	return strings.EqualFold(hex.EncodeToString(h.Sum(nil)), sum)
 }
 
 // signatureAllows reports whether a release with this signature result may

@@ -232,7 +232,9 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	open := !member && !paid && n.cfg.Open && n.quota.Room(openPool, n.cfg.OpenDaily, now) > 0
 	thRule, throttled := n.fileThrottled(remote, addr)
 	probation := false
-	if !throttled && !member && !paid && n.cfg.Probation > 0 && n.onProbation(remote, now) {
+	// Only on an open server: a closed one serves uninvited nodes when it is idle,
+	// new or not, and the spare slots of a probation would be more than that.
+	if !throttled && !member && !paid && n.cfg.Open && n.cfg.Probation > 0 && n.onProbation(remote, now) {
 		throttled, probation = true, true
 		thRule = throttleRule{slots: 2, daily: n.cfg.FreeDaily}
 		n.refused.probation.Add(1)
@@ -257,7 +259,8 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	// against their account, or its node id when it has none. A throttled
 	// peer is always charged per node against its reduced daily cap.
 	t := ticket{peer: remote, open: open, throttle: class == classThrottled, probation: probation, limit: n.cfg.FreeDaily, poolLimit: n.cfg.OpenDaily, start: now}
-	if !member && n.seen != nil && n.seen.isNew(remote, now) {
+	isNew := !member && n.seen != nil && n.seen.isNew(remote, now)
+	if isNew {
 		// A node id costs nothing, so a new one gets less until it has been
 		// around a day.
 		t.limit = n.cfg.NewDaily
@@ -284,6 +287,9 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 		t.limit = thRule.daily
 		if t.limit <= 0 {
 			t.limit = defaultThrottleDaily(n.cfg.FreeDaily)
+		}
+		if isNew && !paid && (probation || thRule.daily <= 0) { // the stricter of the two, unless the owner's line names one
+			t.limit = min(t.limit, n.cfg.NewDaily)
 		}
 		peerCap = min(max(thRule.slots, 1), n.perPeerSlots())
 		peerQueueCap = 1

@@ -100,6 +100,7 @@ type Receipts struct {
 	mu      sync.Mutex
 	path    string
 	f       *os.File
+	torn    bool // the file ends in a line cut short: the next one starts with a newline
 	size    int64
 	id      string
 	seen    map[jobKey]struct{}
@@ -124,6 +125,7 @@ func Open(path string, key crypto.PrivKey, self peer.ID, seed []byte) (*Receipts
 		proven: map[string]int64{}, pending: map[string]*pendingJob{}, key: key, self: self, seed: seed}
 	rs.id = loadStoreID(idPath(path))
 	now := time.Now()
+	endWithNewline(path) // before load, which notes how long each line is
 	drop, dead, lines := rs.load(now)
 	if lines > 0 && float64(dead+len(drop)) > compactOver*float64(lines) {
 		if err := rs.compact(now, drop); err != nil {
@@ -135,10 +137,10 @@ func Open(path string, key crypto.PrivKey, self peer.ID, seed []byte) (*Receipts
 		return rs, err
 	}
 	rs.f = f
+	rs.torn = !endWithNewline(path) // may add a byte: before the size is read
 	if fi, err := f.Stat(); err == nil {
 		rs.size = fi.Size()
 	}
-	rs.endWithNewline()
 	return rs, nil
 }
 
@@ -174,21 +176,33 @@ func (rs *Receipts) StoreID() string {
 }
 
 // endWithNewline ends a last line a crash cut short, so the next append does not
-// join it and get lost with it.
-func (rs *Receipts) endWithNewline() {
-	if rs.size == 0 {
-		return
-	}
-	r, err := os.Open(rs.path)
+// join it and get lost with it. It reports whether the file ends right now.
+func endWithNewline(path string) bool {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
-		return
+		return true
 	}
-	defer r.Close()
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || fi.Size() == 0 {
+		return true
+	}
 	var last [1]byte
-	if _, err := r.ReadAt(last[:], rs.size-1); err == nil && last[0] != '\n' {
-		if n, err := rs.f.Write([]byte{'\n'}); err == nil {
-			rs.size += int64(n)
+	if _, err := f.ReadAt(last[:], fi.Size()-1); err != nil || last[0] == '\n' {
+		return true
+	}
+	_, err = f.Write([]byte{'\n'})
+	return err == nil
+}
+
+// wholeLines gives a last line whose newline is not on disk one, so that what is
+// sent after it does not join it.
+func wholeLines(emit func(line []byte) error) func(line []byte) error {
+	return func(line []byte) error {
+		if n := len(line); n == 0 || line[n-1] != '\n' {
+			line = append(line[:n:n], '\n') // a copy: line is part of a buffer
 		}
+		return emit(line)
 	}
 }
 
@@ -500,15 +514,21 @@ func (rs *Receipts) Add(sr SignedReceipt) bool {
 		return false
 	}
 	rs.seen[k] = struct{}{}
-	off, size := rs.size, int64(len(line))
+	size := int64(len(line))
+	if rs.torn {
+		line = append([]byte{'\n'}, line...)
+	}
+	off := rs.size + int64(len(line)) - size
 	if rs.f == nil {
 		size = 0
 	} else if n, err := rs.f.Write(line); err != nil {
 		log.Printf("write %s: %v", rs.path, err)
 		rs.size += int64(n)
+		rs.torn = rs.torn || n > 0 // nothing is cut off: another process may have written since
 		size = 0
 	} else {
-		rs.size += size
+		rs.size += int64(n)
+		rs.torn = false
 	}
 	rs.count(r, off, size, cutoff)
 	return true
@@ -680,6 +700,7 @@ func (rs *Receipts) isDead(r *Receipt, off, cutoff int64) bool {
 // beginning. The cursor is a byte offset in this file, which no signer can
 // influence; compaction changes offsets, so it also changes the store id.
 func (rs *Receipts) Stream(since int64, cursorID string, limit int, budget int64, emit func(line []byte) error) (cursor int64, more bool, err error) {
+	emit = wholeLines(emit)
 	rs.mu.Lock()
 	size, id := rs.size, rs.id
 	rs.mu.Unlock()
@@ -742,6 +763,7 @@ func (rs *Receipts) End() (cursor int64, id string) {
 // Members' servers come first: who is a member the reader learns only once it has
 // read everything, and until then it has room for so many servers and no more.
 func (rs *Receipts) StreamRecent(recent int, budget int64, emit func(line []byte) error) error {
+	emit = wholeLines(emit)
 	rs.mu.Lock()
 	size := rs.size
 	firsts := make(map[int64]int32, len(rs.servers))

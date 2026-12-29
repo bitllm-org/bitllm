@@ -178,6 +178,7 @@ type meter struct {
 	prompt, completion int64
 	chars              int64
 	text               int64 // bytes of all the model wrote in a stream, for its speed only: never part of a receipt
+	legacy             int64 // bytes of text in a /completions stream: for quotas only, since older versions sign receipts without it
 	reported           bool
 	done               bool      // the stream reached its terminal event
 	end                bool      // the end of the last event: metering stops here
@@ -300,6 +301,9 @@ func (m *meter) sseLine(line []byte) {
 		if c.FinishReason != nil && *c.FinishReason != "" {
 			m.done = true
 		}
+		var text string // completions; not a string: nothing to count
+		json.Unmarshal(c.Text, &text)
+		m.legacy += int64(len(text))
 		m.chars += int64(len(c.Delta.Content))
 		m.text += int64(len(c.Delta.Content)) + written(c.Delta.Reasoning) + written(c.Delta.ReasoningContent) + written(c.Delta.ToolCalls) + written(c.Text)
 	}
@@ -1030,7 +1034,7 @@ func quotaCredits(m *meter, bodyLen int64, promptFloor bool) int64 {
 		return m.credits()
 	}
 	prompt, completion := m.tokens()
-	return receipts.Price(max(prompt, bodyLen/4), completion)
+	return receipts.Price(max(prompt, bodyLen/4), completion+m.legacy/4)
 }
 
 // infer runs a request on peer p and writes the response to w. started reports

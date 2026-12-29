@@ -1077,7 +1077,7 @@ func TestStartupWaitEnds(t *testing.T) {
 		client := clientNode(t)
 		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 		defer cancel()
-		if c := client.awaitCandidates(ctx, "m"); c != nil {
+		if c := await(ctx, startupWait, func() []peer.ID { return client.candidates("m") }); c != nil {
 			t.Fatalf("candidates %v", c)
 		}
 		if ctx.Err() == nil {

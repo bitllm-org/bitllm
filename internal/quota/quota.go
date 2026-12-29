@@ -65,9 +65,12 @@ func (q *Store) Flush() error { return q.save.Flush() }
 func (q *Store) Close() error { return q.save.Close() }
 
 // roll starts a new day. Reservations stay: their jobs still run, and what they
-// use counts on the day they end.
+// use counts on the day they end. A call that read the clock just before midnight
+// may come after the first one of the new day: it does not bring yesterday back.
 func (q *Store) roll(now time.Time) {
-	if d := utcDay(now); d != q.day {
+	d := utcDay(now)
+	late := d < q.day && now.Unix() >= q.day*86400-300 // more than 5 minutes back, the clock was set right
+	if d != q.day && !late {
 		q.day, q.used = d, map[string]int64{}
 	}
 }

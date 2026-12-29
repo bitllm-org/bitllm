@@ -139,7 +139,7 @@ func localHost(hostport string) bool {
 	if err != nil {
 		host = hostport
 	}
-	host = strings.Trim(host, "[]")
+	host = strings.ToLower(strings.Trim(host, "[]")) // a name in any case is the same name
 	if _, err := netip.ParseAddr(host); err == nil {
 		return true
 	}
@@ -334,18 +334,32 @@ func (n *Node) complete(path string) http.HandlerFunc {
 			}
 		}
 
+		// X-Bitllm-Ask-Peer names the one server to ask, for a client that
+		// tests servers one by one. Only that server is tried; no other
+		// answers in its place, our own model server included.
+		var pinned peer.ID
+		if v := strings.TrimSpace(r.Header.Get(askPeerHeader)); v != "" {
+			p, err := peer.Decode(v)
+			if err != nil {
+				gatewayErr(w, path, 400, askPeerHeader+": not a peer id")
+				return
+			}
+			pinned = p
+		}
+		elsewhere := pinned != "" && pinned != n.host.ID()
+
 		// Our own model: private and free, no network hop. While our server
 		// is down the request stays here too, unless the operator chose to
 		// let peers, who can read it, answer instead. A node that has not yet
 		// reached its server cannot tell which names are its own, so until it
 		// can, every request stays here.
-		if n.cfg.Upstream != "" && !n.upOK.Load() && !n.cfg.PeerFallback {
+		if !elsewhere && n.cfg.Upstream != "" && !n.upOK.Load() && !n.cfg.PeerFallback {
 			if _, ours := n.upstreamModel(req.Model); ours || len(n.modelMap()) == 0 {
 				gatewayErr(w, path, 503, fmt.Sprintf("your own model server is down, so this request for %q went nowhere; start it, or run bitllm with --peer-fallback to send such requests to peers (they can read them)", req.Model))
 				return
 			}
 		}
-		if n.ownModel(req.Model) {
+		if !elsewhere && n.ownModel(req.Model) {
 			n.localTake()
 			defer n.localDone()
 			resp, stream, err := n.callUpstream(r.Context(), path, body)
@@ -363,18 +377,6 @@ func (n *Node) complete(path string) http.HandlerFunc {
 		// servers are a separate set from the plain servers of the same name:
 		// the request goes to none of those, and never in the clear.
 		offer, wireModel, tee := sealedModel(req.Model)
-		// X-Bitllm-Ask-Peer names the one server to ask, for a client that
-		// tests servers one by one. Only that server is tried; no other
-		// answers in its place.
-		var pinned peer.ID
-		if v := strings.TrimSpace(r.Header.Get(askPeerHeader)); v != "" {
-			p, err := peer.Decode(v)
-			if err != nil {
-				gatewayErr(w, path, 400, askPeerHeader+": not a peer id")
-				return
-			}
-			pinned = p
-		}
 		only := func(c []peer.ID) []peer.ID {
 			if pinned == "" {
 				return c
@@ -386,7 +388,7 @@ func (n *Node) complete(path string) http.HandlerFunc {
 		}
 		cands := only(n.candidates(offer))
 		if len(cands) == 0 && time.Since(n.started) < startupWindow {
-			cands = only(n.awaitCandidates(r.Context(), offer))
+			cands = await(r.Context(), startupWait, func() []peer.ID { return only(n.candidates(offer)) })
 		}
 		if len(cands) == 0 {
 			// Gossip may not have reached us yet. Ask the DHT for providers
@@ -779,12 +781,6 @@ func askedLast(cands []peer.ID, asked map[peer.ID]bool) []peer.ID {
 		}
 	}
 	return out
-}
-
-// awaitCandidates looks for candidates until one shows up, startupWait runs
-// out or the request goes away.
-func (n *Node) awaitCandidates(ctx context.Context, model string) []peer.ID {
-	return await(ctx, startupWait, func() []peer.ID { return n.candidates(model) })
 }
 
 // await asks find again and again, until it returns a server, wait runs out
