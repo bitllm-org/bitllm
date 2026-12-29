@@ -85,12 +85,19 @@ func (n *Node) denyForMarker(remote peer.ID, marker string) {
 		return
 	}
 	path := filepath.Join(n.cfg.DataDir, "deny.txt")
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		log.Printf("deny marker: %v", err)
 		return
 	}
 	defer f.Close()
-	fmt.Fprintf(f, "%s # %s deny marker %q\n", remote, time.Now().UTC().Format(time.RFC3339), marker)
+	// A list edited by hand may end without a newline: start a line of our own.
+	nl, last := "", make([]byte, 1)
+	if st, err := f.Stat(); err == nil && st.Size() > 0 {
+		if _, err := f.ReadAt(last, st.Size()-1); err == nil && last[0] != '\n' {
+			nl = "\n"
+		}
+	}
+	fmt.Fprintf(f, "%s%s # %s deny marker %q\n", nl, remote, time.Now().UTC().Format(time.RFC3339), marker)
 	log.Printf("deny marker %q: denied %s", marker, remote)
 }
