@@ -630,7 +630,7 @@ func (r *Runner) install(ctx context.Context) string {
 	}
 	// Without a fresh answer nothing new is downloaded, but a release already
 	// on disk needs no network.
-	if checkFailed && st.Applied != st.Latest {
+	if checkFailed && st.Applied != st.Latest && !fileIs(r.Executable, st.Sha256) {
 		return ""
 	}
 	if !r.signatureAllows(st.Latest, st.Signature) {
@@ -670,6 +670,9 @@ func (r *Runner) install(ctx context.Context) string {
 	// PrevPath too, and leave nothing to go back to.
 	if fileIs(r.Executable, st.Sha256) && runsAs(ctx, r.Executable, st.Latest) == nil {
 		return r.installed(st)
+	}
+	if checkFailed {
+		return ""
 	}
 	rel := Release{Tag: st.Latest, Asset: st.Asset, Sha256: st.Sha256, Signature: st.Signature}
 	path, err := r.Client.Fetch(ctx, rel, filepath.Dir(r.Executable))

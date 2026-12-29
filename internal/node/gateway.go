@@ -401,7 +401,7 @@ func (n *Node) complete(path string) http.HandlerFunc {
 			return
 		}
 		if len(cands) == 0 {
-			msg := "no peer serves model " + req.Model + "; see GET /v1/models" + n.instead(req.Model)
+			msg := "no peer serves model " + req.Model + "; see GET /v1/models" + n.instead(offer)
 			if !tee && len(n.candidates(protocol.SealedPrefix+req.Model)) > 0 {
 				msg = req.Model + " is served only sealed to a TEE: ask for " + protocol.SealedPrefix + req.Model
 			}
@@ -657,7 +657,7 @@ func (n *Node) complete(path string) http.HandlerFunc {
 			// A refusal of the request itself is the same everywhere; any other
 			// one leaves the user looking for a model that does answer.
 			if st := peerStatus(pe.status); st == 403 || st == 429 || st >= 500 {
-				msg += n.instead(req.Model)
+				msg += n.instead(offer)
 			}
 			gatewayErr(w, path, peerStatus(pe.status), msg)
 		} else if errors.Is(last, errDial) {
@@ -667,9 +667,9 @@ func (n *Node) complete(path string) http.HandlerFunc {
 			if n.allClosed(offer) {
 				next = "; also, " + msgClosed
 			}
-			gatewayErr(w, path, 502, "all peers failed: failed to dial any server for "+req.Model+next+n.instead(req.Model))
+			gatewayErr(w, path, 502, "all peers failed: failed to dial any server for "+req.Model+next+n.instead(offer))
 		} else {
-			gatewayErr(w, path, 502, "all peers failed: "+cleanPeerText(last.Error(), maxPeerText)+n.instead(req.Model))
+			gatewayErr(w, path, 502, "all peers failed: "+cleanPeerText(last.Error(), maxPeerText)+n.instead(offer))
 		}
 	}
 }

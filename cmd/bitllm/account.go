@@ -327,7 +327,9 @@ func acceptCmd(args []string, home string) {
 	if err := saveWords(filepath.Join(*data, "account.words"), words); err != nil {
 		fail(err)
 	}
-	msg, err := linkNode(self, nodeKey, account.OpenClaims(filepath.Join(*data, "claims.json")), key, *name, *gateway, *gatewayKey)
+	claims := account.OpenClaims(filepath.Join(*data, "claims.json"))
+	claims.SetSelf(self.String()) // written at once, as in accountCmd: this process may exit right after linking
+	msg, err := linkNode(self, nodeKey, claims, key, *name, *gateway, *gatewayKey)
 	if err != nil {
 		fail(err)
 	}

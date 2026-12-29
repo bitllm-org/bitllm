@@ -337,7 +337,7 @@ func (rs *Receipts) count(r *Receipt, off, size int64, cutoff int64) {
 		st = &serverStats{first: r.TS, last: r.TS, firstOff: off, firstLen: int32(size), sorted: true}
 		rs.servers[r.Server] = st
 	} else {
-		if r.TS < st.first || st.firstLen == 0 {
+		if (r.TS < st.first || st.firstLen == 0) && (size > 0 || st.firstLen == 0) { // one that could not be written does not replace one on disk
 			st.first, st.firstOff, st.firstLen = min(r.TS, st.first), off, int32(size)
 		}
 		st.last = max(st.last, r.TS)
