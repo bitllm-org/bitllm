@@ -346,7 +346,16 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	}
 	t.reserved = reserved
 	if open {
-		t.poolReserved, _ = n.quota.Take(openPool, amount, t.poolLimit, now)
+		var room bool
+		if t.poolReserved, room = n.quota.Take(openPool, amount, t.poolLimit, now); !room {
+			// Another job took the last of the pool since the check above:
+			// decide again, as for a request that came after it.
+			n.quota.Drop(t.key, t.reserved, now)
+			if probation {
+				n.refused.probation.Add(-1) // it is counted again
+			}
+			return n.admitWithAddr(remote, addr, model, now, wait, amount)
+		}
 	}
 	n.qmu.Lock()
 	// Grant whoever already waits and fits, so a new request cannot take

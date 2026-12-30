@@ -601,7 +601,9 @@ func (r *Runner) install(ctx context.Context) string {
 	checkFailed := false
 	// A state file from a build older than signatures has a tag and no result
 	// for it, so it cannot stand in for a check.
-	if st.Checked.IsZero() || time.Since(st.Checked) >= r.cacheFor() || (st.Latest != "" && st.Signature == "") {
+	// A check from the future was made while the clock was ahead: not recent.
+	age := time.Since(st.Checked)
+	if st.Checked.IsZero() || age < 0 || age >= r.cacheFor() || (st.Latest != "" && st.Signature == "") {
 		rel, err := r.Client.Latest(ctx)
 		st.Checked = time.Now()
 		r.setFailed(err)

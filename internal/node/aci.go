@@ -519,8 +519,9 @@ type openWriter struct {
 	stream bool
 	buf    []byte
 	err    error
-	head   int  // the status of a buffered answer, held until it opens
-	sent   bool // the head went out to the local client
+	head   int   // the status of a buffered answer, held until it opens
+	sent   bool  // the head went out to the local client
+	gone   error // a write to the local client failed: lines are still opened, not passed on
 }
 
 // WriteHeader holds a buffered answer's status until Write has opened the
@@ -566,12 +567,13 @@ func (o *openWriter) Write(b []byte) (int, error) {
 			o.err = err
 			return 0, err
 		}
-		if len(out) > 0 {
-			if _, err := o.ResponseWriter.Write(out); err != nil {
-				return 0, err
-			}
-		}
 		o.buf = o.buf[i+1:]
+		if len(out) > 0 && o.gone == nil {
+			_, o.gone = o.ResponseWriter.Write(out)
+		}
+	}
+	if o.gone != nil {
+		return 0, o.gone
 	}
 	return len(b), nil
 }

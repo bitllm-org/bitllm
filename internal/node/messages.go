@@ -400,10 +400,15 @@ type messagesWriter struct {
 	bad     error // the answer cannot be given as a message; the gateway drops the connection
 }
 
+// badMessage marks a write that failed because of the answer, not the client.
+type badMessage struct{ error }
+
+func (b badMessage) Unwrap() error { return b.error }
+
 // refuse stops an answer that cannot be turned into a message.
 func (m *messagesWriter) refuse(err error) error {
-	m.bad, m.werr = err, err
-	return err
+	m.bad, m.werr = err, badMessage{err}
+	return m.werr
 }
 
 func (m *messagesWriter) Write(b []byte) (int, error) {

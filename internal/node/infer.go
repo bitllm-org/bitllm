@@ -3,6 +3,7 @@ package node
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -16,7 +17,9 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/bitllm-org/bitllm/internal/protocol"
@@ -178,6 +181,7 @@ type meter struct {
 	prompt, completion int64
 	chars              int64
 	text               int64 // bytes of all the model wrote in a stream, for its speed only: never part of a receipt
+	untold             int64 // bytes of text in a whole answer without usage: for the operator's own report only
 	legacy             int64 // bytes of text in a /completions stream: for quotas only, since older versions sign receipts without it
 	reported           bool
 	done               bool      // the stream reached its terminal event
@@ -316,6 +320,20 @@ func (m *meter) body(b []byte) {
 		m.usage(d.Usage)
 	}
 	m.done = json.Valid(b)
+	if !m.reported {
+		var a struct {
+			Choices []struct {
+				Text    string `json:"text"`
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		json.Unmarshal(b, &a)
+		for _, c := range a.Choices {
+			m.untold += int64(len(c.Text) + len(c.Message.Content))
+		}
+	}
 }
 
 // tokens returns the counts to bill. An upstream that ignored include_usage
@@ -358,11 +376,72 @@ func pipe(dst io.Writer, flush func(), src io.Reader, stream bool, m *meter) err
 		}
 		m.body(b)
 		m.raw(b)
+		if !m.done {
+			return io.ErrUnexpectedEOF
+		}
 		_, err = dst.Write(b)
 		return err
 	}
 	return pipeLines(dst, flush, src, m, 0)
 }
+
+var finishReason = regexp.MustCompile(`"finish_reason"\s*:\s*"[^"]`)
+
+// notJSON are the numbers Python servers write that JSON does not have.
+var notJSON = regexp.MustCompile(`([:\[,]\s*)(?:NaN|-?Infinity)`)
+
+// firstChar is the first byte of an answer that is not white space.
+func firstChar(r *bufio.Reader) byte {
+	for i := 1; ; i++ {
+		b, err := r.Peek(i)
+		if err != nil {
+			return 0
+		}
+		if c := b[i-1]; !bytes.ContainsRune([]byte(" \t\r\n"), rune(c)) {
+			return c
+		}
+	}
+}
+
+// pipeOwn passes an answer of our own server on to the local client. Nothing
+// is counted or signed here, so any server's dialect will do: only an answer
+// that visibly ends too early is an error.
+func pipeOwn(head *firstByte, src io.Reader) error {
+	r := bufio.NewReader(src)
+	switch firstChar(r) { // what came decides, not what was asked for
+	case '{':
+		head.stream = false
+	case 'd', 'e', 'i', 'r', ':': // data, event, id, retry, a comment
+		head.stream = true
+	}
+	if !head.stream {
+		b, err := io.ReadAll(r)
+		if !json.Valid(b) && !json.Valid(notJSON.ReplaceAll(b, []byte("${1}null"))) {
+			return cmp.Or(err, io.ErrUnexpectedEOF)
+		}
+		_, err = head.Write(b)
+		return err
+	}
+	var m meter
+	ended := false
+	err := pipeLines(writerFunc(func(line []byte) (int, error) {
+		ended = ended || finishReason.Match(line)
+		return head.Write(line)
+	}), head.flush, r, &m, 0)
+	switch {
+	case head.werr != nil:
+		return head.werr
+	case m.done || ended: // whole, however the connection ended
+		return nil
+	case err == nil:
+		return io.ErrUnexpectedEOF
+	}
+	return err
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 
 // pipeLines copies SSE lines of at most limit bytes (0: any length), flushing
 // each one. A line over the limit is an error, and nothing of it is copied.
@@ -1015,13 +1094,21 @@ func (n *Node) handleInfer(s network.Stream) {
 	}
 	reply(200, "")
 	err = pipe(out, nil, answer, stream, &m)
+	if err == nil && !m.done {
+		err = io.ErrUnexpectedEOF // our server closed it in good order, but before the end
+	}
 	promptFloor = err == nil || ctx.Err() != nil // not when our own server broke
 	if err != nil && !m.done {
 		s.Reset() // a cut answer must not end like a complete one
 	}
 	n.ledger.Served(remote, m.credits())
 	prompt, completion := m.tokens()
-	n.share.served(sess, remote.String(), prompt, completion, m.credits())
+	shown, credits := completion, m.credits()
+	if !m.reported { // the receipt leaves this text out, the operator's own view does not
+		shown += (m.legacy + m.untold) / 4
+		credits = receipts.Price(prompt, shown)
+	}
+	n.share.served(sess, remote.String(), prompt, shown, credits)
 	if req.Job != "" {
 		n.receipts.Served(req.Job, remote, meta.Model, prompt, completion, m.sum(), m.credits())
 	}
@@ -1086,7 +1173,22 @@ func (n *Node) inferSealed(ctx context.Context, p peer.ID, path string, body []b
 		}
 		s.Close()
 	}()
-	stop := context.AfterFunc(ctx, func() { s.Reset() })
+	// A client that leaves once it has the whole text (at finish_reason) must
+	// not cost the server its receipt: the usage that both sign comes just
+	// after. So the stream may still reach its end, for a moment.
+	var whole atomic.Bool
+	ended := make(chan struct{})
+	defer close(ended)
+	stop := context.AfterFunc(ctx, func() {
+		if whole.Load() {
+			select {
+			case <-ended:
+				return
+			case <-time.After(usageWait):
+			}
+		}
+		s.Reset()
+	})
 	defer stop()
 
 	// A peer that stops reading must not hold the request here.
@@ -1146,13 +1248,13 @@ func (n *Node) inferSealed(ctx context.Context, p peer.ID, path string, body []b
 	in.stall = peerStall
 	var m meter
 	head := &firstByte{w: w, stream: stream, served: p}
-	err = pipePeer(head, head.flush, r, stream, &m)
+	ow, opening := w.(*openWriter)
+	err = pipePeer(&tailWriter{w: head, m: &m, whole: &whole, sealed: ow}, head.flush, r, stream, &m)
 	started = head.flusher != nil
 	// A sealed answer is checked as it opens, and once more when it is all
 	// in. One that fails earns the server no receipt and no ledger credit:
 	// what arrived was not the TEE's answer, or not all of it. The meter has
 	// seen [DONE] or a whole body by then, so this comes before m.done.
-	ow, opening := w.(*openWriter)
 	if opening && m.done {
 		ow.end()
 	}
@@ -1193,6 +1295,32 @@ func (n *Node) inferSealed(ctx context.Context, p peer.ID, path string, body []b
 		}()
 	}
 	return started, err
+}
+
+// usageWait is how long an answer whose text is complete may take to its last
+// event after the local client left.
+var usageWait = 2 * time.Second
+
+// tailWriter passes an answer on to the local client. Once its text is
+// complete, a client that has left is no reason to stop reading. A sealed
+// answer that does not open is one, always.
+type tailWriter struct {
+	w      io.Writer
+	m      *meter
+	whole  *atomic.Bool
+	sealed *openWriter // nil: not a sealed answer
+}
+
+func (t *tailWriter) Write(b []byte) (int, error) {
+	n, err := t.w.Write(b)
+	if t.m.done && (t.sealed == nil || t.sealed.err == nil) {
+		t.whole.Store(true)
+		var bad badMessage
+		if err != nil && !errors.As(err, &bad) {
+			return len(b), nil
+		}
+	}
+	return n, err
 }
 
 // requestLine is the line that starts an inference stream. HTML escaping stays

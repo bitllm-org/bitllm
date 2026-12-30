@@ -126,7 +126,11 @@ func (n *Node) onProbation(remote peer.ID, now time.Time) bool {
 	if now.Sub(time.Unix(e.F, 0)) < n.cfg.Probation || e.C < n.cfg.ProbationCredits {
 		return true
 	}
-	if day := now.UTC().Format("2006-01-02"); r.f.Day != day {
+	// A request that read the clock just before midnight can come here after one
+	// of the new day: it counts for that day, as in quota.roll.
+	const date = "2006-01-02"
+	day := now.UTC().Format(date)
+	if late := day < r.f.Day && now.Add(5*time.Minute).UTC().Format(date) == r.f.Day; r.f.Day != day && !late {
 		r.f.Day, r.f.Grads = day, 0
 	}
 	if n.cfg.GraduationsDaily > 0 && r.f.Grads >= n.cfg.GraduationsDaily {

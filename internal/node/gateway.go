@@ -369,7 +369,18 @@ func (n *Node) complete(path string) http.HandlerFunc {
 				return
 			}
 			defer resp.Body.Close()
-			pipe(w, writeHead(w, stream, ""), resp.Body, stream, &meter{})
+			head := &firstByte{w: w, stream: stream}
+			err = pipeOwn(head, resp.Body)
+			switch {
+			case r.Context().Err() != nil || head.werr != nil: // the client left
+			case err != nil && head.flusher == nil:
+				gatewayErr(w, path, 502, "your own model server broke off before it answered")
+			case err != nil:
+				// Part of an answer went out as a 200. Only dropping the
+				// connection tells the client that it did not end.
+				log.Printf("own model server broke off mid-answer: %v", err)
+				panic(http.ErrAbortHandler)
+			}
 			return
 		}
 
