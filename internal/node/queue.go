@@ -86,6 +86,7 @@ type waiter struct {
 	acct     string        // the peer's linked account, "" when it has none
 	maxSlots int32         // per-peer concurrent slot cap when throttled
 	over     bool          // past its daily quota (--spare-over-quota): not bound by the throttled lane's cap
+	late     bool          // a newcomer waiting for an idle server: nobody makes room for it
 	maxQ     int           // per-peer queue cap; 0 defaults to maxPerPeerQueue
 	ready    chan struct{} // closed when granted a slot
 	t        ticket
@@ -142,7 +143,7 @@ func (n *Node) throttleReserve() int32 {
 // nonThrottledWaiterLocked reports whether any normal peer is waiting.
 func (n *Node) nonThrottledWaiterLocked() bool {
 	for _, w := range n.waiters {
-		if w.state == waitPending && w.class != classThrottled {
+		if w.state == waitPending && w.class != classThrottled && !w.late {
 			return true
 		}
 	}
@@ -259,6 +260,9 @@ func (n *Node) enqueueLocked(w *waiter) bool {
 // long enough could no longer make room for anyone. The caller must return the
 // waiter's reservations (dropReservation) after unlocking.
 func (n *Node) evictForLocked(w *waiter) *waiter {
+	if w.late {
+		return nil // it waits for an idle server: nobody gives up a place for it
+	}
 	pending, mine := n.queueCountsLocked(w)
 	if pending < maxQueue || mine >= w.peerQueueLimit() {
 		return nil
@@ -328,6 +332,12 @@ func (n *Node) pickLocked() *waiter {
 	now := time.Now()
 	var best *waiter
 	for _, w := range n.waiters {
+		if w.late { // the pool may have run out, or a new day begun, while it waited
+			w.class = classThrottled
+			if w.pool > 0 && n.quota.Used(openPool, now) >= w.pool {
+				w.class = classIdle
+			}
+		}
 		if w.state != waitPending || !n.fitsLocked(w) {
 			continue
 		}
@@ -388,7 +398,7 @@ func (n *Node) fitsLocked(w *waiter) bool {
 // waiting, which is when one peer must give up its spare slots to it.
 func (n *Node) otherWaiterLocked(p peer.ID) bool {
 	for _, w := range n.waiters {
-		if w.state == waitPending && w.peer != p && w.class != classThrottled {
+		if w.state == waitPending && w.peer != p && w.class != classThrottled && !w.late {
 			return true
 		}
 	}

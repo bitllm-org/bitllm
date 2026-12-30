@@ -971,6 +971,10 @@ func (n *Node) handleInfer(s network.Stream) {
 				}
 			case <-timer.C:
 				if n.cancelWait(a.w) {
+					if a.w.late && a.w.class == classIdle {
+						reply(429, msgUninvited)
+						return
+					}
 					reply(429, msgBusy)
 					return
 				}

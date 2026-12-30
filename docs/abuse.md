@@ -117,7 +117,8 @@ A new id is served like a throttled one (few slots, spare capacity only) until t
 known it for `--probation` and it has used `--probation-credits` here, and at most
 `--graduations-daily` ids graduate per UTC day. Waiting alone never graduates an id, so a stock of
 pre-aged ids buys nothing. `--throttle-slots` caps the slots all throttled and probation nodes hold
-together (default: a sixth of `--concurrency`). Invited members are never on probation. On first start, every node the ledger already knows counts as graduated. The record is
+together (default: a sixth of `--concurrency`). Once `--open-daily` is spent, a new id waits for an
+idle server like every other uninvited node. Invited members are never on probation. On first start, every node the ledger already knows counts as graduated. The record is
 `firstseen.json` in the data dir.
 
 ## 4. Keep what you saw

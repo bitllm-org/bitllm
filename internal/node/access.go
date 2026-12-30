@@ -116,6 +116,7 @@ type ticket struct {
 	limit     int64     // daily limit for key, 0 = none
 	reserved  int64     // credits held against limit until the job ends
 	open      bool      // an uninvited node served because the server is --open
+	late      bool      // a newcomer served without room in the pool: still counted in it
 	throttle  bool      // holds one of the shared throttled slots
 	probation bool      // the peer is on probation: credits count toward graduation
 	overQuota bool      // past its daily quota, served on spare slots (--spare-over-quota)
@@ -231,13 +232,18 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	// alone would not bound it.
 	open := !member && !paid && n.cfg.Open && n.quota.Room(openPool, n.cfg.OpenDaily, now) > 0
 	thRule, throttled := n.fileThrottled(remote, addr)
-	probation := false
+	newcomer, probation := false, false
 	// Only on an open server: a closed one serves uninvited nodes when it is idle,
 	// new or not, and the spare slots of a probation would be more than that.
 	if !throttled && !member && !paid && n.cfg.Open && n.cfg.Probation > 0 && n.onProbation(remote, now) {
-		throttled, probation = true, true
-		thRule = throttleRule{slots: 2, daily: n.cfg.FreeDaily}
-		n.refused.probation.Add(1)
+		newcomer = true
+		// Once the pool is used up it is idle-only, like any uninvited node. Credits
+		// that running jobs only hold may come back, and do not count as used.
+		if open || n.quota.Used(openPool, now) < n.cfg.OpenDaily {
+			throttled, probation = true, true
+			thRule = throttleRule{slots: 2, daily: n.cfg.FreeDaily}
+			n.refused.probation.Add(1)
+		}
 	}
 	class := classMember
 	switch {
@@ -258,7 +264,8 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	// never charged; an uninvited node on an open server shares one pool; anyone else pays
 	// against their account, or its node id when it has none. A throttled
 	// peer is always charged per node against its reduced daily cap.
-	t := ticket{peer: remote, open: open, throttle: class == classThrottled, probation: probation, limit: n.cfg.FreeDaily, poolLimit: n.cfg.OpenDaily, start: now}
+	t := ticket{peer: remote, open: open, throttle: class == classThrottled, probation: newcomer,
+		late: newcomer && !open, limit: n.cfg.FreeDaily, poolLimit: n.cfg.OpenDaily, start: now}
 	isNew := !member && n.seen != nil && n.seen.isNew(remote, now)
 	if isNew {
 		// A node id costs nothing, so a new one gets less until it has been
@@ -313,7 +320,7 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	// so parallel jobs cannot both pass the same remaining quota, and a
 	// queued job cannot start on quota another job already took.
 	reserved, ok := n.quota.Take(t.key, amount, t.limit, now)
-	if !ok && !throttled && n.cfg.SpareOverQuota && class != classContributor && class != classPaid {
+	if !ok && !throttled && !newcomer && n.cfg.SpareOverQuota && class != classContributor && class != classPaid {
 		// Past its daily quota, but the quota is there so one node cannot
 		// crowd out others, not to leave the server idle: serve it in the
 		// throttled lane, which takes only spare slots and yields to anyone
@@ -370,7 +377,7 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 	}
 	w := &waiter{peer: remote, model: model, class: class, at: now,
 		key: t.key, limit: t.limit, amount: amount, open: open, pool: t.poolLimit,
-		acct: account, maxSlots: peerCap, over: t.overQuota, maxQ: peerQueueCap, ready: make(chan struct{})}
+		acct: account, maxSlots: peerCap, over: t.overQuota, late: t.late, maxQ: peerQueueCap, ready: make(chan struct{})}
 	w.t = t
 	victim := n.evictForLocked(w)
 	if !n.enqueueLocked(w) {
@@ -400,6 +407,12 @@ func (n *Node) admitWithAddr(remote peer.ID, addr, model string, now time.Time, 
 // done releases a ticket's slot, settles its quota reservation and charges
 // the credits the job used.
 func (n *Node) done(t ticket, credits int64, now time.Time) {
+	// The pool first: what waiting newcomers may use depends on it.
+	if t.open {
+		n.quota.Settle(openPool, t.poolReserved, credits, now)
+	} else if t.late && credits > 0 {
+		n.quota.Settle(openPool, 0, credits, now)
+	}
 	n.qmu.Lock()
 	n.releaseLocked(t)
 	// Dispatch before unlocking: otherwise the slot is free but unclaimed
@@ -419,9 +432,6 @@ func (n *Node) done(t ticket, credits int64, now time.Time) {
 		}
 	}
 	n.quota.Settle(t.key, t.reserved, credits, now)
-	if t.open {
-		n.quota.Settle(openPool, t.poolReserved, credits, now)
-	}
 }
 
 // notAllowed reports whether a peer refused us for good: its owner serves
