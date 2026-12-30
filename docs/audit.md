@@ -43,7 +43,7 @@ curl -s 127.0.0.1:7778/audits            # what your node found
    `--auditor`: your node then sends that peer no requests for that model for 24 hours, logs the
    numbers, and checks it again afterwards. A suspect with 4 good follow-ups passes; anything in
    between stays a suspect.
-5. **Controls.** One check in four also hands the auditor the same answer with its words shuffled.
+5. **Controls.** One check in four also hands the auditor a text of shuffled words.
    An auditor that scores that as fine is not scoring: its verdict is dropped and it is not used for
    24 hours.
 

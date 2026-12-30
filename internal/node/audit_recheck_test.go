@@ -2,6 +2,7 @@ package node
 
 import (
 	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -244,4 +245,26 @@ func TestAuditTimerRuns(t *testing.T) {
 	a.peers[k] = &peerAudit{State: "suspect", lastBad: time.Now()}
 	a.mu.Unlock()
 	eventually(t, 5*time.Second, "the timer never checked the suspect", func() bool { return calls.Load() > 0 })
+}
+
+// The control is always a varied text that differs from the answer.
+func TestAuditControlText(t *testing.T) {
+	var long []string
+	for i := range 25 {
+		long = append(long, strings.Repeat(string(rune('a'+i)), 100))
+	}
+	for _, answer := range []string{strings.Join(long, " "), strings.Repeat("yes ", 60), "one two three four five six seven eight nine " + strings.Repeat("no ", 240),
+		strings.Repeat("今天天气很好我们去公园散步", 8), strings.Repeat("a", 200) + ".", strings.Repeat("\n", 100) + "\t",
+		strings.Repeat("the quick brown fox jumps over a very lazy dog today ", 6), strings.Join(modelWords, " ")} {
+		for range 50 {
+			c := controlText(answer)
+			words := map[string]bool{}
+			for _, w := range strings.Fields(c) {
+				words[w] = true
+			}
+			if c == answer || len(words) < 20 || len(c) < 100 || strings.Contains(c, long[0]) {
+				t.Fatalf("%.20q: control %.60q", answer, c)
+			}
+		}
+	}
 }

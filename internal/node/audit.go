@@ -400,15 +400,15 @@ func (a *audits) check(p peer.ID, model string, rp reqParams, used map[peer.ID]b
 		a.record(p, model, c)
 		return c, false
 	}
-	// Now and then also hand the auditor the same answer with its words
-	// shuffled. An auditor that really scores must call that bad; one that
-	// passes it is not scoring, and is dropped along with its verdict.
+	// Now and then also hand the auditor a text of shuffled words. An auditor
+	// that really scores must call that bad; one that passes it is not
+	// scoring, and is dropped along with its verdict.
 	a.mu.Lock()
 	a.checks++
 	control := a.checks%controlEvery == 1
 	a.mu.Unlock()
 	if control {
-		if cs, err := a.scoreFn(ctx, auditor, model, prompt, shuffleWords(answer), sp); err == nil && !cs.bad() {
+		if cs, err := a.scoreFn(ctx, auditor, model, prompt, controlText(answer), sp); err == nil && !cs.bad() {
 			a.mu.Lock()
 			a.banned[auditor] = time.Now().Add(auditorBan)
 			a.mu.Unlock()
@@ -423,11 +423,20 @@ func (a *audits) check(p peer.ID, model string, rp reqParams, used map[peer.ID]b
 	return c, true
 }
 
-// shuffleWords returns s with its words in random order.
-func shuffleWords(s string) string {
-	w := strings.Fields(s)
+// controlText is a text no model would answer with: the answer's words in random
+// order, or words of our own prompts if that would change too little.
+func controlText(answer string) string {
+	w := strings.Fields(answer)
+	count, most := map[string]int{}, 0
+	for _, x := range w {
+		count[x]++
+		most = max(most, count[x])
+	}
+	if len(count) < 20 || most > len(w)/4 || len(answer) > 40*len(w) {
+		w = strings.Fields(strings.Join(canaries, " "))
+	}
 	rand.Shuffle(len(w), func(i, j int) { w[i], w[j] = w[j], w[i] })
-	return strings.Join(w, " ")
+	return strings.Join(w[:min(len(w), canaryTokens)], " ")
 }
 
 // pickAuditor chooses who scores an answer of server: a seed auditor first,
