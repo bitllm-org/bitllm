@@ -67,6 +67,10 @@ var (
 	refuseGrace = 5 * time.Second
 )
 
+// cutGrace is how long a peer has to read the last lines of a stream that our
+// server broke off.
+const cutGrace = 500 * time.Millisecond
+
 // serveTimers is what one node read from the vars above.
 type serveTimers struct {
 	upstreamStall, writeStall, progress, gonePoll, refuseGrace time.Duration
@@ -183,7 +187,11 @@ type meter struct {
 	text               int64 // bytes of all the model wrote in a stream, for its speed only: never part of a receipt
 	untold             int64 // bytes of text in a whole answer without usage: for the operator's own report only
 	legacy             int64 // bytes of text in a /completions stream: for quotas only, since older versions sign receipts without it
+	wrote              int64 // bytes of text, reasoning and tool calls in a stream: for the quota of one that was cut short only
+	sealed             bool  // the text is ciphertext in hex: see plain
 	reported           bool
+	final              bool      // the usage came with the end of the answer or after it
+	whole              bool      // our server ended the answer in good order, after its last event
 	done               bool      // the stream reached its terminal event
 	end                bool      // the end of the last event: metering stops here
 	out                hash.Hash // sha256 of the exact response bytes, for the receipt
@@ -275,6 +283,35 @@ func written(raw json.RawMessage) int64 {
 	return int64(len(raw) - 2)
 }
 
+// textLen is the length of the text in a value, 0 when it is not a string.
+func textLen(raw json.RawMessage) int64 {
+	var s string
+	json.Unmarshal(raw, &s)
+	return int64(len(s))
+}
+
+// toolLen is the length of the arguments in a tool_calls value. Not of the
+// names: some servers repeat them in every chunk.
+func (m *meter) toolLen(raw json.RawMessage) (n int64) {
+	var calls []struct {
+		Function struct{ Arguments json.RawMessage } `json:"function"`
+	}
+	json.Unmarshal(raw, &calls)
+	for _, c := range calls {
+		n += m.plain(textLen(c.Function.Arguments))
+	}
+	return n
+}
+
+// plain is about how much text a field of n bytes holds. A sealed one is hex of
+// a 32-byte key, a 12-byte nonce, the text and a 16-byte tag.
+func (m *meter) plain(n int64) int64 {
+	if m.sealed {
+		return max(n/2-60, 0)
+	}
+	return n
+}
+
 func (m *meter) sseLine(line []byte) {
 	data, ok := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:"))
 	if !ok {
@@ -299,8 +336,10 @@ func (m *meter) sseLine(line []byte) {
 	if d.Message != nil {
 		m.usage(d.Message.Usage)
 	}
+	wrote := m.wrote
 	m.chars += int64(len(d.Delta.Text))
 	m.text += int64(len(d.Delta.Text)) + written(d.Delta.Thinking) + written(d.Delta.Partial)
+	m.wrote += int64(len(d.Delta.Text)) + textLen(d.Delta.Thinking) + textLen(d.Delta.Partial)
 	for _, c := range d.Choices {
 		if c.FinishReason != nil && *c.FinishReason != "" {
 			m.done = true
@@ -310,7 +349,10 @@ func (m *meter) sseLine(line []byte) {
 		m.legacy += int64(len(text))
 		m.chars += int64(len(c.Delta.Content))
 		m.text += int64(len(c.Delta.Content)) + written(c.Delta.Reasoning) + written(c.Delta.ReasoningContent) + written(c.Delta.ToolCalls) + written(c.Text)
+		m.wrote += int64(len(text)) + m.plain(int64(len(c.Delta.Content))) + m.toolLen(c.Delta.ToolCalls) +
+			m.plain(max(textLen(c.Delta.Reasoning), textLen(c.Delta.ReasoningContent))) // some servers send both, with the same text
 	}
+	m.final = m.final && m.wrote == wrote || m.done && d.Usage != nil && d.Usage.Completion+d.Usage.Output > 0
 }
 
 // body meters a whole non-streamed response. One that parses is complete.
@@ -999,7 +1041,7 @@ func (n *Node) handleInfer(s network.Stream) {
 		return
 	}
 	tk, held := a.t, a.w == nil
-	var m meter
+	m := meter{sealed: sealed != nil}
 	promptFloor := false // the job charges at least its body size; see quotaCredits
 	defer func() {
 		if held {
@@ -1097,8 +1139,18 @@ func (n *Node) handleInfer(s network.Stream) {
 	if err == nil && !m.done {
 		err = io.ErrUnexpectedEOF // our server closed it in good order, but before the end
 	}
+	m.whole = err == nil
 	promptFloor = err == nil || ctx.Err() != nil // not when our own server broke
 	if err != nil && !m.done {
+		if m.text > 0 {
+			// Our server broke it off, and its last lines often say why. A reset
+			// drops what the peer has not read yet, so give it a moment. Not when
+			// it wrote nothing: the peer had better ask another server at once.
+			select {
+			case <-ctx.Done():
+			case <-time.After(cutGrace):
+			}
+		}
 		s.Reset() // a cut answer must not end like a complete one
 	}
 	n.ledger.Served(remote, m.credits())
@@ -1117,15 +1169,33 @@ func (n *Node) handleInfer(s network.Stream) {
 // quotaCredits is what a job counts against daily quotas. A job that ends with
 // no usage reported still made our server read its prompt, so that part is
 // estimated from the body: four bytes per token, a quarter credit per token.
+// A stream whose client left before the final usage counts what it was sent, at
+// four bytes per token: Anthropic's first event already reports a usage, with
+// next to no output in it.
 //
 // m.credits and m.tokens go into the signed receipt, and client and server must
 // compute the same value there, so they are never adjusted for this.
 func quotaCredits(m *meter, bodyLen int64, promptFloor bool) int64 {
-	if !promptFloor || m.reported {
+	if m.reported && (!promptFloor || m.whole || m.final || m.end) {
+		return m.credits()
+	}
+	if !promptFloor {
+		if m.sealed {
+			return min(m.credits(), m.wrote/4) // m.credits counts the ciphertext
+		}
 		return m.credits()
 	}
 	prompt, completion := m.tokens()
-	return receipts.Price(max(prompt, bodyLen/4), completion+m.legacy/4)
+	if prompt == 0 {
+		prompt = bodyLen / 4
+	}
+	if !m.reported {
+		completion += m.legacy / 4
+		if m.sealed {
+			completion = 0 // counted from ciphertext
+		}
+	}
+	return receipts.Price(prompt, max(completion, m.wrote/4))
 }
 
 // infer runs a request on peer p and writes the response to w. started reports

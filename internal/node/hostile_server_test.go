@@ -712,7 +712,7 @@ func TestQuotaFloor(t *testing.T) {
 	if m.credits() != 2 || quotaCredits(&m, 1600, true) != 102 || quotaCredits(&m, 1600, false) != 2 {
 		t.Fatalf("credits %d, quota %d, %d", m.credits(), quotaCredits(&m, 1600, true), quotaCredits(&m, 1600, false))
 	}
-	m.usage(&usage{Prompt: 4, Completion: 1})
+	m.line([]byte("data: {\"choices\":[{\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":1}}\n"))
 	if quotaCredits(&m, 1600, true) != m.credits() {
 		t.Fatal("a reported usage was not taken as it is")
 	}
