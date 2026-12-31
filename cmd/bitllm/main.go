@@ -264,6 +264,9 @@ func (s *signals) serving(stop func()) bool {
 	return !s.fired
 }
 
+// lockWait is longer than a node takes to stop.
+var lockWait = node.Drain + 10*time.Second
+
 func main() {
 	home, _ := os.UserHomeDir()
 	if len(os.Args) > 1 && os.Args[1] == "account" {
@@ -297,6 +300,17 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "update" {
 		updateCmd(os.Args[2:])
 		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "version" {
+		fmt.Println("bitllm", node.Version)
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "" { // an empty variable in a script
+		os.Args = append(os.Args[:1:1], os.Args[2:]...)
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "-" || !strings.HasPrefix(os.Args[1], "-")) { // not a node with every flag after it ignored
+		fmt.Fprintf(os.Stderr, "bitllm: unknown command %q. Commands: account, accept, invite, hash-model, top, share, models, update, version. Without a command it runs a node: bitllm --help lists the flags\n", os.Args[1])
+		os.Exit(2)
 	}
 	var (
 		cfg              node.Config
@@ -379,6 +393,14 @@ func main() {
 
 	if w := concurrencyWarning(cfg.Concurrency); w != "" {
 		log.Print(w)
+	}
+	if n := flag.NArg(); n > 0 { // e.g. --mdns false, which needs a =
+		log.Printf("WARNING: %q and what follows it (%d in all) is ignored: a flag with a value of true or false is written --flag=false", flag.Arg(0), n)
+	}
+	// Before the start is counted: a second node must not send the first one's
+	// release back.
+	if err := node.OneNode(cfg.DataDir, lockWait); err != nil {
+		log.Fatal(err)
 	}
 	// Only the node command gets here, past the subcommands above and --version.
 	// A self-updated release that keeps failing to start goes back from here,

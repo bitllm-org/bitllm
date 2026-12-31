@@ -25,6 +25,9 @@ const runMainEnv = "BITLLM_TEST_RUN_MAIN"
 func TestMain(m *testing.M) {
 	if v := os.Getenv(runMainEnv); v != "" {
 		node.Version = v
+		if d, err := time.ParseDuration(os.Getenv("BITLLM_TEST_LOCK_WAIT")); err == nil {
+			lockWait = d
+		}
 		main()
 		return
 	}
