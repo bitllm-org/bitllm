@@ -264,6 +264,7 @@ func (w *peerWriter) emptyWrite() bool {
 const (
 	msgOnePrompt   = "one prompt per request"
 	msgBadMessages = "messages must be a list of objects, each with content"
+	msgBadStream   = "stream must be true or false"
 	msgUpstream    = "upstream unavailable"
 	maxPeerErrMsg  = 1 << 10 // an upstream refusal as a peer sees it
 	maxLoggedNames = 8       // dropped field names in one log line
@@ -299,7 +300,8 @@ var peerFields = map[string]map[string]bool{
 // limitPeerRequest cuts a decoded request from a peer down to what peerFields
 // allows and to inline images only, and returns the fields it dropped and how
 // many attachments it replaced. An answer other than nil is the refusal: for
-// more than one prompt, or for messages in a shape the image check cannot read.
+// more than one prompt, for messages in a shape the image check cannot read, or
+// for a stream field that is not true or false.
 func (n *Node) limitPeerRequest(path string, body map[string]any) (dropped []string, replaced int, pe *peerError) {
 	for k := range body {
 		if !peerFields[path][k] && !slices.Contains(n.cfg.PeerFields, k) {
@@ -308,6 +310,11 @@ func (n *Node) limitPeerRequest(path string, body map[string]any) (dropped []str
 		}
 	}
 	dropped = append(dropped, limitTemplateKwargs(body)...)
+	switch body["stream"].(type) {
+	case nil, bool:
+	default: // some model servers take "true" or 1 as well, and then stream
+		return nil, 0, &peerError{status: 400, msg: msgBadStream}
+	}
 	if path == "/completions" {
 		if !onePrompt(body["prompt"]) {
 			return nil, 0, &peerError{status: 400, msg: msgOnePrompt}
