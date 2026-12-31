@@ -324,6 +324,12 @@ func (m *meter) sseLine(line []byte) {
 	}
 	var d usageDoc
 	if json.Unmarshal(data, &d) != nil {
+		// A count written as 12.0, or text as a list of parts. Its counts stay
+		// out, as every release has it, or the two sides of a receipt would
+		// differ; but an answer that says it ended is whole.
+		if finishReason.Match(data) && json.Valid(data) {
+			m.done = true
+		}
 		return
 	}
 	if d.Type == "message_stop" {
