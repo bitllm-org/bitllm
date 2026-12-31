@@ -290,7 +290,7 @@ func rvRelay(t *testing.T, tee *fakeTEE, tail func(w http.ResponseWriter, r *htt
 		out.Header = r.Header.Clone()
 		resp, err := http.DefaultClient.Do(out)
 		if err != nil {
-			http.Error(w, err.Error(), 502)
+			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
 		defer resp.Body.Close()
