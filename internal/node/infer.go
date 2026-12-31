@@ -193,6 +193,7 @@ type meter struct {
 	final              bool      // the usage came with the end of the answer or after it
 	whole              bool      // our server ended the answer in good order, after its last event
 	done               bool      // the stream reached its terminal event
+	odd                bool      // done, but only by an event whose counts could not be read: quotas stay as without it
 	end                bool      // the end of the last event: metering stops here
 	out                hash.Hash // sha256 of the exact response bytes, for the receipt
 }
@@ -319,24 +320,26 @@ func (m *meter) sseLine(line []byte) {
 	}
 	data = bytes.TrimSpace(data)
 	if bytes.Equal(data, []byte("[DONE]")) {
-		m.done, m.end = true, true
+		m.done, m.end, m.odd = true, true, false
 		return
 	}
 	var d usageDoc
-	if json.Unmarshal(data, &d) != nil {
+	if err := json.Unmarshal(data, &d); err != nil {
 		// A count written as 12.0, or text as a list of parts. Its counts stay
 		// out, as every release has it, or the two sides of a receipt would
-		// differ; but an answer that says it ended is whole.
-		if finishReason.Match(data) && json.Valid(data) {
-			m.done = true
+		// differ; but an answer that says it ended is whole. After a value of an
+		// unexpected type the rest of d is filled in all the same.
+		var odd *json.UnmarshalTypeError
+		if errors.As(err, &odd) && d.ended() && !m.done {
+			m.done, m.odd = true, true
 		}
 		return
 	}
-	if d.Type == "message_stop" {
-		m.done, m.end = true, true
+	if d.ended() {
+		m.done, m.odd = true, false
 	}
-	if d.Delta.StopReason != nil && *d.Delta.StopReason != "" {
-		m.done = true
+	if d.Type == "message_stop" {
+		m.end = true
 	}
 	m.usage(d.Usage)
 	if d.Message != nil {
@@ -347,9 +350,6 @@ func (m *meter) sseLine(line []byte) {
 	m.text += int64(len(d.Delta.Text)) + written(d.Delta.Thinking) + written(d.Delta.Partial)
 	m.wrote += int64(len(d.Delta.Text)) + textLen(d.Delta.Thinking) + textLen(d.Delta.Partial)
 	for _, c := range d.Choices {
-		if c.FinishReason != nil && *c.FinishReason != "" {
-			m.done = true
-		}
 		var text string // completions; not a string: nothing to count
 		json.Unmarshal(c.Text, &text)
 		m.legacy += int64(len(text))
@@ -358,7 +358,20 @@ func (m *meter) sseLine(line []byte) {
 		m.wrote += int64(len(text)) + m.plain(int64(len(c.Delta.Content))) + m.toolLen(c.Delta.ToolCalls) +
 			m.plain(max(textLen(c.Delta.Reasoning), textLen(c.Delta.ReasoningContent))) // some servers send both, with the same text
 	}
-	m.final = m.final && m.wrote == wrote || m.done && d.Usage != nil && d.Usage.Completion+d.Usage.Output > 0
+	m.final = m.final && m.wrote == wrote || m.done && !m.odd && d.Usage != nil && d.Usage.Completion+d.Usage.Output > 0
+}
+
+// ended reports whether the event says that the answer is complete.
+func (d *usageDoc) ended() bool {
+	if d.Type == "message_stop" || d.Delta.StopReason != nil && *d.Delta.StopReason != "" {
+		return true
+	}
+	for _, c := range d.Choices {
+		if c.FinishReason != nil && *c.FinishReason != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // body meters a whole non-streamed response. One that parses is complete.
@@ -1145,8 +1158,8 @@ func (n *Node) handleInfer(s network.Stream) {
 	if err == nil && !m.done {
 		err = io.ErrUnexpectedEOF // our server closed it in good order, but before the end
 	}
-	m.whole = err == nil
-	promptFloor = err == nil || ctx.Err() != nil // not when our own server broke
+	m.whole = err == nil && !m.odd // an odd end changes no quota
+	promptFloor = m.whole || ctx.Err() != nil // not when our own server broke
 	if err != nil && !m.done {
 		if m.text > 0 {
 			// Our server broke it off, and its last lines often say why. A reset

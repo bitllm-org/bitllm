@@ -40,7 +40,7 @@ func OneNode(dir string, wait time.Duration) error {
 		}
 		if time.Now().After(end) {
 			f.Close()
-			return fmt.Errorf("a node is already running on %s: stop it first, or give this one its own --data directory", dir)
+			return fmt.Errorf("a node is already running on %s: stop it first, or use that one (bitllm models shows what it can reach). A second node needs its own --data, --gateway and --port", dir)
 		}
 	}
 	if err != nil {

@@ -269,6 +269,9 @@ var lockWait = node.Drain + 10*time.Second
 
 func main() {
 	home, _ := os.UserHomeDir()
+	if len(os.Args) > 1 && os.Args[1] == "" { // an empty variable in a script
+		os.Args = append(os.Args[:1:1], os.Args[2:]...)
+	}
 	if len(os.Args) > 1 && os.Args[1] == "account" {
 		accountCmd(os.Args[2:], home)
 		return
@@ -304,9 +307,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "version" {
 		fmt.Println("bitllm", node.Version)
 		return
-	}
-	if len(os.Args) > 1 && os.Args[1] == "" { // an empty variable in a script
-		os.Args = append(os.Args[:1:1], os.Args[2:]...)
 	}
 	if len(os.Args) > 1 && (os.Args[1] == "-" || !strings.HasPrefix(os.Args[1], "-")) { // not a node with every flag after it ignored
 		fmt.Fprintf(os.Stderr, "bitllm: unknown command %q. Commands: account, accept, invite, hash-model, top, share, models, update, version. Without a command it runs a node: bitllm --help lists the flags\n", os.Args[1])
