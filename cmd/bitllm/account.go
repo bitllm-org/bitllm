@@ -18,6 +18,7 @@ import (
 	"github.com/bitllm-org/bitllm/internal/account"
 	"github.com/bitllm-org/bitllm/internal/members"
 	"github.com/bitllm-org/bitllm/internal/node"
+	"github.com/bitllm-org/bitllm/internal/store"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -358,14 +359,19 @@ func acceptCmd(args []string, home string) {
 	}
 }
 
-// saveWords writes the words, keeping any different words already there.
+// saveWords writes the words, keeping whatever else is already there, also a
+// file that cannot be read.
 func saveWords(path, words string) error {
-	if old, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(old)) != words {
+	old, err := os.ReadFile(path)
+	if err == nil && strings.TrimSpace(string(old)) == words {
+		return nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
 		if err := os.Rename(path, fmt.Sprintf("%s.prev-%d", path, time.Now().Unix())); err != nil {
 			return err
 		}
 	}
-	return os.WriteFile(path, []byte(words+"\n"), 0o600)
+	return store.WriteFile(path, []byte(words+"\n"), 0o600)
 }
 
 // waitMember polls the running node until it counts this node's account as a
