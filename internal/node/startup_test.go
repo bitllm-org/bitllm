@@ -31,7 +31,7 @@ const startBudget = 5 * time.Second
 func startNode(t *testing.T, ctx context.Context, cfg Config) *Node {
 	t.Helper()
 	cfg.Listen = []string{"/ip4/127.0.0.1/tcp/0"}
-	cfg.DataDir = t.TempDir()
+	cfg.DataDir = dataDir(t)
 	cfg.DHTServer = true
 	cfg.AnnounceEvery = 300 * time.Millisecond
 	cfg.Concurrency = 2

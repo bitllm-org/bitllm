@@ -185,7 +185,7 @@ func TestBootstrapRestart(t *testing.T) {
 	boot := startBoot()
 	bs := boot.Addrs()[:1]
 	natted := func(cfg Config) *Node {
-		cfg.Bootstrap, cfg.Private, cfg.DataDir = bs, true, t.TempDir()
+		cfg.Bootstrap, cfg.Private, cfg.DataDir = bs, true, dataDir(t)
 		cfg.AnnounceEvery, cfg.Concurrency = 300*time.Millisecond, 2
 		cfg.RedialEvery = 200 * time.Millisecond
 		n, err := New(ctx, cfg) // no Listen: unreachable except via relay

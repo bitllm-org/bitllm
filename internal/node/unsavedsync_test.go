@@ -14,7 +14,7 @@ func TestUnsavedReceiptsSyncAgain(t *testing.T) {
 	defer cancel()
 	seed := testNode(t, ctx, Config{})
 	seedReceipts(t, seed, 2)
-	cfg := Config{Listen: []string{"/ip4/127.0.0.1/tcp/0"}, DataDir: t.TempDir(), DHTServer: true,
+	cfg := Config{Listen: []string{"/ip4/127.0.0.1/tcp/0"}, DataDir: dataDir(t), DHTServer: true,
 		AnnounceEvery: 300 * time.Millisecond, Concurrency: 2}
 	open := func() (*Node, func()) {
 		n, err := New(ctx, cfg)

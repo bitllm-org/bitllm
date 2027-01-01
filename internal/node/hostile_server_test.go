@@ -289,7 +289,7 @@ func quicServed(t *testing.T, up *httptest.Server, cfg Config) *Node {
 	cfg.Upstream = up.URL + "/v1"
 	cfg.Models = map[string]string{"ds": "local-ds"}
 	cfg.Listen = []string{"/ip4/127.0.0.1/udp/0/quic-v1"}
-	cfg.DataDir = t.TempDir()
+	cfg.DataDir = dataDir(t)
 	cfg.DHTServer = true
 	cfg.AnnounceEvery = 300 * time.Millisecond
 	if cfg.Concurrency == 0 {

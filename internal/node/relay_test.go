@@ -101,7 +101,7 @@ func relayedPair(t *testing.T, ctx context.Context, upstream, model string) (ser
 	t.Helper()
 	boot := testNode(t, ctx, Config{})
 	natted := func(cfg Config) *Node {
-		cfg.Bootstrap, cfg.Private, cfg.DataDir = boot.Addrs()[:1], true, t.TempDir()
+		cfg.Bootstrap, cfg.Private, cfg.DataDir = boot.Addrs()[:1], true, dataDir(t)
 		cfg.AnnounceEvery, cfg.Concurrency = 300*time.Millisecond, 2
 		n, err := New(ctx, cfg) // no Listen: unreachable except via relay
 		if err != nil {
