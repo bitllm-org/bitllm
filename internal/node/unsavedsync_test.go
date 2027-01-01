@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -46,10 +47,18 @@ func TestUnsavedReceiptsSyncAgain(t *testing.T) {
 
 	first, stop := open()
 	syncs(first, 2)
+	saved := first.syncCursors.get(seed.host.ID())
 	first.receipts.Close() // from here on nothing reaches the file
 	seedReceipts(t, seed, 3)
 	letSyncAgain(seed, first)
 	syncs(first, 5)
+	// Until then the node goes on from where it is, and does not fetch them again.
+	if first.syncCursors.get(seed.host.ID()) == saved {
+		t.Error("the same receipts come at every sync")
+	}
+	if got := openSyncCursors(filepath.Join(cfg.DataDir, "sync-cursors.json")).get(seed.host.ID()); got != saved {
+		t.Errorf("saved %+v, want %+v", got, saved)
+	}
 	stop()
 
 	again, stop := open()

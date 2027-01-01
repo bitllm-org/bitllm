@@ -755,6 +755,9 @@ func (r *Runner) restartWhenIdle(ctx context.Context, tag string) {
 		return
 	}
 	r.markPending(tag)
+	if ctx.Err() != nil { // the new process would not know of the stop
+		return
+	}
 	if err := r.Restart(r.Executable); err != nil {
 		r.logf("update: restart: %v (trying again at the next check, the next start uses %s)", err, tag)
 	}

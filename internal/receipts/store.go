@@ -101,7 +101,7 @@ type Receipts struct {
 	path    string
 	f       *os.File
 	torn    bool // the file ends in a line cut short: the next one starts with a newline
-	unsaved bool // a receipt could not be written and is only held in memory
+	unsaved bool // the file may lack a receipt that is held here
 	size    int64
 	id      string
 	seen    map[jobKey]struct{}
@@ -570,7 +570,13 @@ func (rs *Receipts) Flush() error {
 	if f == nil {
 		return nil
 	}
-	return f.Sync()
+	err := f.Sync()
+	if err != nil && !errors.Is(err, os.ErrClosed) { // a later Sync may succeed without these lines
+		rs.mu.Lock()
+		rs.unsaved = true
+		rs.mu.Unlock()
+	}
+	return err
 }
 
 // Tally sums credits per server, including receipts past retention.

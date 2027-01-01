@@ -92,8 +92,8 @@ func TestStopSignalAtTheLockIsNotLost(t *testing.T) {
 	}
 	wg.Wait()
 	t.Logf("clean %d, killed by the signal %d, lost %d of %d", clean, killed, lost, runs)
-	if lost > 0 {
-		t.Errorf("%d of %d stop signals were lost", lost, runs)
+	if lost > 0 || killed > 0 {
+		t.Errorf("of %d stop signals %d were lost and %d ended the process the hard way", runs, lost, killed)
 	}
 }
 

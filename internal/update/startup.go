@@ -82,9 +82,11 @@ func (s starter) check() string {
 
 	if s.unconfirmed(st) {
 		if st.Attempts >= maxStartAttempts {
-			if failed := s.rollBack(st); failed != "" {
+			if failed := s.rollBack(&st); failed != "" {
 				return failed
 			}
+			st.Attempts++ // this start counts too, and a stop takes back only this one
+			changed = true
 		} else {
 			st.Attempts++
 			st.PendingTag = s.version
@@ -117,7 +119,7 @@ func (s starter) unconfirmed(st state) bool {
 
 // rollBack puts the previous binary back and restarts into it. It returns the
 // release it left, or "" if the node has to carry on with this binary.
-func (s starter) rollBack(st state) string {
+func (s starter) rollBack(st *state) string {
 	failed := s.version
 	prev := PrevPath(s.exe)
 	if _, err := os.Stat(prev); err != nil {
@@ -139,7 +141,7 @@ func (s starter) rollBack(st state) string {
 	// The skip list goes first. A crash after this repeats the rollback, since
 	// the count is still there; a crash after the swap still knows to skip.
 	st.Skip = addSkip(st.Skip, failed)
-	s.save(st)
+	s.save(*st)
 	if err := swapBack(s.fs, s.exe); err != nil {
 		s.logf("update: %s failed to start %d times but going back to %s failed, carrying on: %v", failed, st.Attempts, target, err)
 		return ""
@@ -152,7 +154,7 @@ func (s starter) rollBack(st state) string {
 	st.Applied = failed
 	st.PendingTag, st.From, st.Attempts = "", "", 0
 	st.RolledBackFrom = failed
-	s.save(st)
+	s.save(*st)
 	s.logf("update: %s failed to start %d times, went back to %s; %s will not be installed again, a newer release will", failed, maxStartAttempts, target, failed)
 
 	if s.restart == nil {
