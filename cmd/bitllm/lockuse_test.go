@@ -85,8 +85,9 @@ func TestStopWhileWaitingForTheLock(t *testing.T) {
 			t.Fatalf("did not wait: %s", out.String())
 		}
 	}
+	sent := time.Now()
 	cmd.Process.Signal(syscall.SIGTERM)
-	if err := cmd.Wait(); err != nil {
-		t.Errorf("%v: %s", err, out.String())
+	if err := cmd.Wait(); err != nil || time.Since(sent) > 15*time.Second {
+		t.Errorf("%v after %v: %s", err, time.Since(sent), out.String())
 	}
 }

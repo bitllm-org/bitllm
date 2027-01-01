@@ -63,19 +63,25 @@ var ErrNodeRunning = errors.New("a node is running on this data directory")
 
 // WithoutNode runs write while no node can start on the data directory, or
 // returns ErrNodeRunning. A node keeps its files in memory and would write over
-// the change. A node that starts meanwhile waits for write to end. Where no
-// lock can be had write just runs.
+// the change. A node that starts meanwhile waits for write to end, and so does
+// another command. Where no lock can be had write just runs.
 func WithoutNode(dir string, write func() error) error {
 	f, err := os.OpenFile(filepath.Join(dir, "node.lock"), os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return write()
 	}
 	defer f.Close()
-	if errors.Is(tryLock(f), errLocked) {
-		return ErrNodeRunning
+	for end := time.Now().Add(commandWait); errors.Is(tryLock(f), errLocked); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			return ErrNodeRunning
+		}
 	}
 	return write()
 }
+
+// commandWait is ample for another command's write, which is all that holds the
+// lock besides a node.
+const commandWait = 3 * time.Second
 
 func noLock(dir string, err error) {
 	log.Printf("WARNING: cannot lock %s (%v): make sure that only one node uses it", dir, err)

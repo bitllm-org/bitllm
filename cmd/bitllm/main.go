@@ -397,13 +397,20 @@ func main() {
 	if n := flag.NArg(); n > 0 { // e.g. --mdns false, which needs a =
 		log.Printf("WARNING: %q and what follows it (%d in all) is ignored: a flag with a value of true or false is written --flag=false", flag.Arg(0), n)
 	}
+	// The node's context ends last, once it has drained. The updater's ends at
+	// the first signal: a restart must not undo a request to stop.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	updates, stopUpdates := context.WithCancel(ctx)
+	defer stopUpdates()
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
+	lifecycle := &signals{cancel: cancel, exit: os.Exit}
+	go lifecycle.watch(sigs)
 	// Before the start is counted: a second node must not send the first one's
 	// release back.
-	waiting, waited := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := node.OneNode(waiting, cfg.DataDir, lockWait)
-	gone := waiting.Err() != nil
-	waited()
-	if gone {
+	err := node.OneNode(ctx, cfg.DataDir, lockWait)
+	if ctx.Err() != nil {
 		log.Print("stopped before the start")
 		return
 	}
@@ -413,7 +420,7 @@ func main() {
 	// Only the node command gets here, past the subcommands above and --version.
 	// A self-updated release that keeps failing to start goes back from here,
 	// and this call does not return if it restarts into the previous binary.
-	rolledBackFrom := startCheck(cfg.DataDir, *autoUpdate)
+	rolledBackFrom := startCheck(ctx, cfg.DataDir, *autoUpdate)
 
 	if *teePolicy != "" {
 		var b []byte
@@ -557,16 +564,6 @@ func main() {
 		cfg.ModelsFixed = true
 	}
 
-	// The node's context ends last, once it has drained. The updater's ends at
-	// the first signal: a restart must not undo a request to stop.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	updates, stopUpdates := context.WithCancel(ctx)
-	defer stopUpdates()
-	sigs := make(chan os.Signal, 2)
-	signal.Notify(sigs, os.Interrupt, syscall.SIGTERM)
-	lifecycle := &signals{cancel: cancel, exit: os.Exit}
-	go lifecycle.watch(sigs)
 	// The updater is wired before the node, so GET /status can report it.
 	// Only a release build takes part; dev and CI builds never replace
 	// themselves.

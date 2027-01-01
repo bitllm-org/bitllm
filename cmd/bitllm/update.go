@@ -35,8 +35,9 @@ func restartInto(path string) error {
 
 // startCheck is update.StartCheck for this process. With --auto-update=false it
 // does nothing, since that flag promises to stay on the version you have: a
-// pinned node never swaps its binary by itself, even back.
-func startCheck(dataDir string, autoUpdate bool) string {
+// pinned node never swaps its binary by itself, even back. Once ctx ends, by a
+// stop signal, it does not restart: the new process would not know of the stop.
+func startCheck(ctx context.Context, dataDir string, autoUpdate bool) string {
 	if !autoUpdate {
 		return ""
 	}
@@ -47,7 +48,12 @@ func startCheck(dataDir string, autoUpdate bool) string {
 	}
 	var restart func(string) error
 	if update.InPlace {
-		restart = restartInto
+		restart = func(path string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			return restartInto(path)
+		}
 	}
 	return update.StartCheck(dataDir, exe, node.Version, restart)
 }

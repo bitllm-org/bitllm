@@ -286,7 +286,7 @@ func TestStartCheckLeavesDevBuildsAlone(t *testing.T) {
 		t.Skip("this test binary was built as a release")
 	}
 	in := newInstall(t, map[string]any{"applied": node.Version, "pending_tag": node.Version, "attempts": 3})
-	if got := startCheck(in.data, true); got != "" {
+	if got := startCheck(t.Context(), in.data, true); got != "" {
 		t.Errorf("startCheck = %q", got)
 	}
 	in.wantUntouched(t)

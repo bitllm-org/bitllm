@@ -119,12 +119,19 @@ func linkNode(self peer.ID, nodeKey crypto.PrivKey, data string, key *secp256k1.
 		claims := account.OpenClaims(filepath.Join(data, "claims.json"))
 		claims.SetSelf(self.String()) // written at once: this process may exit right after linking
 		if !claims.Add(*c) {
+			// The node may have stored it and ended before it answered.
+			if has, ok := claims.Get(c.Node); ok && has.Owner == c.Owner && has.Name == c.Name && has.Time >= c.Time {
+				return nil
+			}
 			return fmt.Errorf("claim rejected")
+		}
+		if err := claims.Flush(); err != nil { // Add only logs a failed write
+			return fmt.Errorf("the link is not saved: %w", err)
 		}
 		return nil
 	})
 	if errors.Is(err, node.ErrNodeRunning) {
-		return "", fmt.Errorf("a node is running on %s but does not answer at %s (%v), so it may not be linked. Give this command the node's --gateway, or stop the node, and link again (bitllm account link, or bitllm accept with the same code)", data, gateway, postErr)
+		return "", fmt.Errorf("a node is running on %s but does not answer at %s (%v), so it may not be linked. If it is just starting or stopping, try again in a minute. Otherwise give this command the node's --gateway, or stop the node, and link again (bitllm account link, or bitllm accept with the same code)", data, gateway, postErr)
 	}
 	if err != nil {
 		return "", err
