@@ -49,7 +49,13 @@ func startNode(t *testing.T, ctx context.Context, cfg Config) *Node {
 		if r.err != nil {
 			t.Fatal(r.err)
 		}
-		t.Cleanup(func() { r.n.host.Close(); r.n.closeState() })
+		t.Cleanup(func() {
+			r.n.host.Close()
+			for _, f := range r.n.closers { // no write may follow into a folder being removed
+				f()
+			}
+			r.n.closeState()
+		})
 		return r.n
 	case <-time.After(startBudget):
 		t.Fatalf("New did not return within %v", startBudget)
