@@ -67,7 +67,11 @@ func TestUnknownCommandIsRefused(t *testing.T) {
 func TestRefusedNodeWritesNothing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	dir := t.TempDir()
+	dir, err := os.MkdirTemp("", "onenode") // not t.TempDir: Windows removes no folder with a lock in it, and this one stays
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
 	if err := node.OneNode(context.Background(), dir, 0); err != nil {
 		t.Fatal(err)
 	}

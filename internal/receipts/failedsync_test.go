@@ -22,10 +22,11 @@ func TestFailedSyncIsRemembered(t *testing.T) {
 	defer w.Close()
 	good := a.f
 	a.f = w
-	if a.Flush() == nil {
+	err = a.Flush()
+	a.f = good
+	if err == nil {
 		t.Skip("a pipe can be synced here")
 	}
-	a.f = good
 	if a.Flush() == nil {
 		t.Error("forgotten")
 	}

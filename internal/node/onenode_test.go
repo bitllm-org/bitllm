@@ -15,6 +15,19 @@ import (
 	"time"
 )
 
+// lockedDir is a folder for a lock this process takes: the lock is given back before
+// the folder is removed, or Windows would not remove it.
+func lockedDir(t *testing.T) string {
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		for _, f := range lockFiles {
+			f.Close()
+		}
+		lockFiles = nil
+	})
+	return dir
+}
+
 // Where the lock file cannot be opened a node starts all the same and says so, with
 // the folder's name; a command just does its work.
 func TestNoLockIsSaidAndRuns(t *testing.T) {
@@ -45,7 +58,7 @@ func TestNoLockIsSaidAndRuns(t *testing.T) {
 	}
 	out.Reset() // only a node has to say it
 
-	if err := OneNode(context.Background(), t.TempDir(), 0); err != nil || out.Len() != 0 {
+	if err := OneNode(context.Background(), lockedDir(t), 0); err != nil || out.Len() != 0 {
 		t.Errorf("with a lock: %v, said %q", err, out.String())
 	}
 }
@@ -90,7 +103,7 @@ func TestLockHelper(t *testing.T) {
 
 // A program the node started may outlive it, and must not keep its lock.
 func TestChildKeepsNoLock(t *testing.T) {
-	dir := t.TempDir()
+	dir := lockedDir(t)
 	n := exec.Command(os.Args[0], "-test.run=^TestLockHelper$")
 	n.Env = append(os.Environ(), lockHelperEnv+"="+dir)
 	r, w, err := os.Pipe()
