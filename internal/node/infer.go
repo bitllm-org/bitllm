@@ -1158,7 +1158,7 @@ func (n *Node) handleInfer(s network.Stream) {
 	if err == nil && !m.done {
 		err = io.ErrUnexpectedEOF // our server closed it in good order, but before the end
 	}
-	m.whole = err == nil && !m.odd // an odd end changes no quota
+	m.whole = err == nil && !m.odd            // an odd end changes no quota
 	promptFloor = m.whole || ctx.Err() != nil // not when our own server broke
 	if err != nil && !m.done {
 		if m.text > 0 {

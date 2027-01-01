@@ -799,6 +799,11 @@ func (r *Runner) markHealthy() {
 		return
 	}
 	r.updateState(func(st *state) {
+		// This start went back from this very release but could not restart, so
+		// it runs on in memory only. The binary on disk is the older one.
+		if st.RolledBackFrom == r.Current {
+			return
+		}
 		st.Healthy = r.Current
 		// A pending tag for another version is a release installed and waiting
 		// for its restart. Its start has not been counted, and it still must be.

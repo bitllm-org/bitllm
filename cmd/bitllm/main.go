@@ -269,7 +269,7 @@ var lockWait = node.Drain + 10*time.Second
 
 func main() {
 	home, _ := os.UserHomeDir()
-	if len(os.Args) > 1 && os.Args[1] == "" { // an empty variable in a script
+	for len(os.Args) > 1 && os.Args[1] == "" { // empty variables in a script
 		os.Args = append(os.Args[:1:1], os.Args[2:]...)
 	}
 	if len(os.Args) > 1 && os.Args[1] == "account" {
