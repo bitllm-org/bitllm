@@ -3,6 +3,7 @@ package node
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -23,6 +24,8 @@ func TestOwnStreamEndIsNotTheModels(t *testing.T) {
 		`{"data":{"choices":[{"finish_reason":"length"}]}}`:                                                    true,
 		`{"finish_reason":"stop"}`:                                                                             true,
 		`{'choices':[{"finish_reason":"stop"}]}`:                                                               true, // not JSON
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"parameters":{"finish_reason":"stop"}}}]}}]}`:        false,
+		`{"choices":[{"delta":{"content":"x","parsed":{"finish_reason":"stop"}},"finish_reason":null}]}`:       false,
 		`{"choices":[{"delta":{"content":"x"},"finish_reason":null}]}`:                                         false,
 		`{"choices":[{"delta":{"content":"\"finish_reason\":\"stop\""},"finish_reason":null}]}`:                false,
 		`{"choices":[{"delta":{"content":{"finish_reason":"stop"}},"finish_reason":null}]}`:                    false,
@@ -31,8 +34,21 @@ func TestOwnStreamEndIsNotTheModels(t *testing.T) {
 	} {
 		ans.Store(rvText + "data: " + line + "\n\n")
 		code, body, err := rvAsk(t, n, "/chat/completions", rvStreamReq)
+		if !strings.Contains(body, "hello") {
+			t.Fatalf("no answer at all: %d %v %q", code, err, body)
+		}
 		if got := code == 200 && err == nil; got != whole {
 			t.Errorf("%s: whole %v, want %v (%d, %v, %q)", line, got, whole, code, err, body)
+		}
+	}
+	// Cut in the middle of a line.
+	for _, line := range []string{
+		`{"choices":[{"delta":{"tool_calls":[{"function":{"arguments":{"finish_reason":"stop","no`,
+		`{"choices":[{"delta":{"content":{"finish_reason":"stop"`,
+	} {
+		ans.Store(rvText + "data: " + line)
+		if code, body, err := rvAsk(t, n, "/chat/completions", rvStreamReq); code == 200 && err == nil || !strings.Contains(body, "hello") {
+			t.Errorf("cut at %s: %d %v %q", line, code, err, body)
 		}
 	}
 }

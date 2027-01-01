@@ -57,7 +57,7 @@ func TestActionAmongFlags(t *testing.T) {
 		t.Errorf("account with the word last: %v: %s", err, out)
 	}
 	other := filepath.Join(t.TempDir(), "x")
-	cmd := runMain(t.Context(), dir, "account", "new", "--data", other, "--name", "two", "words")
+	cmd := runMain(t.Context(), dir, "account", "new", "--gateway", deadAddr(t), "--data", other, "--name", "two", "words")
 	cmd.Run()
 	if _, err := os.Stat(other); err == nil || cmd.ProcessState.ExitCode() != 2 {
 		t.Errorf("a stray word: exit %d, folder made: %v", cmd.ProcessState.ExitCode(), err == nil)

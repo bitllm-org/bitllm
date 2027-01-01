@@ -38,7 +38,8 @@ func parseAction(fs *flag.FlagSet, args []string) (action string) {
 			continue
 		}
 		if action != "" {
-			fmt.Fprintf(os.Stderr, "bitllm %s: unexpected %q after %q\n\n", fs.Name(), word, action)
+			// The word itself is not repeated: it may be one of the recovery words.
+			fmt.Fprintf(os.Stderr, "bitllm %s: one word is expected, and there is another\n\n", fs.Name())
 			fs.Usage()
 			os.Exit(2)
 		}

@@ -467,8 +467,8 @@ func firstChar(r *bufio.Reader) byte {
 
 // saysEnd reports whether a line of our own server names a finish_reason,
 // wherever its dialect puts it, but not inside what the model wrote: the
-// arguments of a tool call may come as an object with any key. A line that
-// cannot be read gets the benefit of the doubt.
+// arguments of a tool call may come as an object with any key. A whole line that
+// cannot be read gets the benefit of the doubt, one that was cut off does not.
 func saysEnd(line []byte) bool {
 	if !finishReason.Match(line) {
 		return false
@@ -476,7 +476,7 @@ func saysEnd(line []byte) bool {
 	data, _ := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:"))
 	var doc any
 	if json.Unmarshal(notJSON.ReplaceAll(data, []byte("${1}null")), &doc) != nil {
-		return true
+		return bytes.HasSuffix(line, []byte("\n"))
 	}
 	return namesEnd(doc)
 }
@@ -488,7 +488,8 @@ func namesEnd(v any) bool {
 	case map[string]any:
 		for k, x := range v {
 			switch k {
-			case "arguments", "input", "content", "partial_json": // the model's
+			case "tool_calls", "function_call", "function", "arguments", "args", "parameters", "input",
+				"content", "parsed", "partial_json": // the model's
 				continue
 			case "finish_reason":
 				if s, _ := x.(string); s != "" {

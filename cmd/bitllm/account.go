@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"cmp"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,7 @@ import (
 	"github.com/bitllm-org/bitllm/internal/account"
 	"github.com/bitllm-org/bitllm/internal/members"
 	"github.com/bitllm-org/bitllm/internal/node"
+	"github.com/bitllm-org/bitllm/internal/store"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -355,6 +357,17 @@ func acceptCmd(args []string, home string) {
 	}
 }
 
+// createWhole writes a file that must not be there yet. A command that finds it
+// half written moves it aside, and the writing goes on in the same file.
+func createWhole(path, text string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	return errors.Join(err, f.Sync(), f.Close())
+}
+
 // saveWords writes the words, keeping under another name whatever else is
 // already there, also a file that cannot be read. It never writes over a file,
 // so commands at the same time lose nothing either.
@@ -376,16 +389,20 @@ func saveWords(path, words string) error {
 		return err
 	}
 	for range 100 {
-		if err = os.Link(f.Name(), path); err == nil {
+		if err = os.Link(f.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
+			err = createWhole(path, words+"\n") // no hard links on this disk
+		}
+		if err == nil {
+			store.SyncDir(filepath.Dir(path))
 			return nil
 		}
-		if _, gone := os.Lstat(path); errors.Is(gone, os.ErrNotExist) && !errors.Is(err, os.ErrExist) {
-			return os.Rename(f.Name(), path) // no hard links on this disk
+		if !errors.Is(err, os.ErrExist) {
+			return err
 		}
 		if same() {
 			return nil
 		}
-		prev := fmt.Sprintf("%s.prev-%d-%d", path, time.Now().UnixNano(), os.Getpid())
+		prev := fmt.Sprintf("%s.prev-%d-%s", path, time.Now().Unix(), rand.Text())
 		if err = os.Rename(path, prev); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

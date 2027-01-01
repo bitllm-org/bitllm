@@ -52,13 +52,13 @@ func WriteStream(path string, perm os.FileMode, fill func(io.Writer) error) (err
 	if err = os.Rename(tmp, path); err != nil {
 		return err
 	}
-	syncDir(filepath.Dir(path))
+	SyncDir(filepath.Dir(path))
 	return nil
 }
 
-// syncDir makes the rename durable. It is best effort: not every platform can
+// SyncDir makes the rename durable. It is best effort: not every platform can
 // sync a directory, and the file itself is already safe.
-func syncDir(dir string) {
+func SyncDir(dir string) {
 	if d, err := os.Open(dir); err == nil {
 		d.Sync()
 		d.Close()
