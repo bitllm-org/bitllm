@@ -68,7 +68,7 @@ func TestRefusedNodeWritesNothing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	dir := t.TempDir()
-	if err := node.OneNode(dir, 0); err != nil {
+	if err := node.OneNode(context.Background(), dir, 0); err != nil {
 		t.Fatal(err)
 	}
 	runtime.GC() // the lock outlives the call

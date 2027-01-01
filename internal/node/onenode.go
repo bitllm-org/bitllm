@@ -1,6 +1,7 @@
 package node
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -20,8 +21,9 @@ var lockFiles []*os.File
 // two would share one identity and write over each other's files. It waits
 // for a node that is just stopping, which first ends its requests. The system drops the lock when the
 // process ends, however it ends, and also when it restarts into another binary.
-// Where no lock can be had there is a warning and no protection.
-func OneNode(dir string, wait time.Duration) error {
+// Where no lock can be had there is a warning and no protection. When ctx ends
+// the wait ends with its error.
+func OneNode(ctx context.Context, dir string, wait time.Duration) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -30,7 +32,7 @@ func OneNode(dir string, wait time.Duration) error {
 		noLock(dir, err)
 		return nil
 	}
-	for end, said := time.Now().Add(wait), false; ; time.Sleep(100 * time.Millisecond) {
+	for end, said := time.Now().Add(wait), false; ; {
 		if err = tryLock(f); !errors.Is(err, errLocked) {
 			break
 		}
@@ -42,12 +44,37 @@ func OneNode(dir string, wait time.Duration) error {
 			f.Close()
 			return fmt.Errorf("a node is already running on %s: stop it first, or use that one (bitllm models shows what it can reach). A second node needs its own --data, --gateway and --port", dir)
 		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
 	}
 	if err != nil {
 		noLock(dir, err)
 	}
 	lockFiles = append(lockFiles, f)
 	return nil
+}
+
+// ErrNodeRunning: a node has the data directory, so its files are not ours to write.
+var ErrNodeRunning = errors.New("a node is running on this data directory")
+
+// WithoutNode runs write while no node can start on the data directory, or
+// returns ErrNodeRunning. A node keeps its files in memory and would write over
+// the change. A node that starts meanwhile waits for write to end. Where no
+// lock can be had write just runs.
+func WithoutNode(dir string, write func() error) error {
+	f, err := os.OpenFile(filepath.Join(dir, "node.lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return write()
+	}
+	defer f.Close()
+	if errors.Is(tryLock(f), errLocked) {
+		return ErrNodeRunning
+	}
+	return write()
 }
 
 func noLock(dir string, err error) {

@@ -55,13 +55,11 @@ func accountCmd(args []string, home string) {
 		fail(err)
 	}
 	self, _ := peer.IDFromPrivateKey(nodeKey)
-	claims := account.OpenClaims(filepath.Join(*data, "claims.json"))
-	claims.SetSelf(self.String()) // this process exits right after linking, so the claim is written at once
 
 	var key *secp256k1.PrivateKey
 	switch sub {
 	case "show":
-		if c, ok := claims.Get(self.String()); ok {
+		if c, ok := account.OpenClaims(filepath.Join(*data, "claims.json")).Get(self.String()); ok {
 			fmt.Printf("node %s\nowner %s\nname %q\nlinked %s\n", self, account.ChecksumAddress(c.Owner), c.Name, time.Unix(c.Time, 0).Format(time.RFC3339))
 		} else {
 			fmt.Printf("node %s is not linked to an account.\n\n%s", self, accountUsage)
@@ -87,7 +85,7 @@ func accountCmd(args []string, home string) {
 		os.Exit(2)
 	}
 
-	msg, err := linkNode(self, nodeKey, claims, key, *name, *gateway, *gatewayKey)
+	msg, err := linkNode(self, nodeKey, *data, key, *name, *gateway, *gatewayKey)
 	if err != nil {
 		fail(err)
 	}
@@ -96,14 +94,16 @@ func accountCmd(args []string, home string) {
 
 // linkNode ties this node to the account key: through the running node, which
 // also gossips the claim right away, or else in claims.json for the next start.
-func linkNode(self peer.ID, nodeKey crypto.PrivKey, claims *account.Claims, key *secp256k1.PrivateKey, name, gateway, gatewayKey string) (string, error) {
+// While a node runs, that file is only the node's to write.
+func linkNode(self peer.ID, nodeKey crypto.PrivKey, data string, key *secp256k1.PrivateKey, name, gateway, gatewayKey string) (string, error) {
 	c, err := account.NewClaim(self, account.EthAddress(key.PubKey()), name)
 	if err != nil {
 		return "", err
 	}
 	c.OwnerSig = hex.EncodeToString(account.EthSign(key, c.Message()))
 	body, _ := json.Marshal(map[string]any{"owner": c.Owner, "name": c.Name, "time": c.Time, "owner_sig": c.OwnerSig})
-	if resp, err := postGateway(gateway, gatewayKey, "/account/link", body); err == nil {
+	resp, postErr := postGateway(gateway, gatewayKey, "/account/link", body)
+	if postErr == nil {
 		defer resp.Body.Close()
 		if resp.StatusCode != 200 {
 			var e struct{ Error struct{ Message string } }
@@ -115,8 +115,19 @@ func linkNode(self peer.ID, nodeKey crypto.PrivKey, claims *account.Claims, key 
 	if err := account.SignClaimAsNode(c, nodeKey); err != nil {
 		return "", err
 	}
-	if !claims.Add(*c) {
-		return "", fmt.Errorf("claim rejected")
+	err = node.WithoutNode(data, func() error {
+		claims := account.OpenClaims(filepath.Join(data, "claims.json"))
+		claims.SetSelf(self.String()) // written at once: this process may exit right after linking
+		if !claims.Add(*c) {
+			return fmt.Errorf("claim rejected")
+		}
+		return nil
+	})
+	if errors.Is(err, node.ErrNodeRunning) {
+		return "", fmt.Errorf("a node is running on %s but does not answer at %s (%v), so it may not be linked. Give this command the node's --gateway, or stop the node, and link again (bitllm account link, or bitllm accept with the same code)", data, gateway, postErr)
+	}
+	if err != nil {
+		return "", err
 	}
 	return fmt.Sprintf("Linked node %s to %s. It is announced when the node starts.", self, account.ChecksumAddress(c.Owner)), nil
 }
@@ -327,9 +338,7 @@ func acceptCmd(args []string, home string) {
 	if err := saveWords(filepath.Join(*data, "account.words"), words); err != nil {
 		fail(err)
 	}
-	claims := account.OpenClaims(filepath.Join(*data, "claims.json"))
-	claims.SetSelf(self.String()) // written at once, as in accountCmd: this process may exit right after linking
-	msg, err := linkNode(self, nodeKey, claims, key, *name, *gateway, *gatewayKey)
+	msg, err := linkNode(self, nodeKey, *data, key, *name, *gateway, *gatewayKey)
 	if err != nil {
 		fail(err)
 	}

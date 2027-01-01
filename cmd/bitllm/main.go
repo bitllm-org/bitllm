@@ -399,7 +399,15 @@ func main() {
 	}
 	// Before the start is counted: a second node must not send the first one's
 	// release back.
-	if err := node.OneNode(cfg.DataDir, lockWait); err != nil {
+	waiting, waited := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := node.OneNode(waiting, cfg.DataDir, lockWait)
+	gone := waiting.Err() != nil
+	waited()
+	if gone {
+		log.Print("stopped before the start")
+		return
+	}
+	if err != nil {
 		log.Fatal(err)
 	}
 	// Only the node command gets here, past the subcommands above and --version.
