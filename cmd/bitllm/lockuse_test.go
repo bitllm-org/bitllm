@@ -39,7 +39,7 @@ func TestLinkLeavesARunningNodesFileAlone(t *testing.T) {
 	}
 	file := filepath.Join(dir, "claims.json")
 	before, _ := os.ReadFile(file)
-	if out, err := accept(); err == nil || !bytes.Contains(out, []byte("a node is running on")) || !bytes.Contains(out, []byte("--gateway")) || !bytes.Contains(out, []byte("account.words already holds")) {
+	if out, err := accept(); err == nil || !bytes.Contains(out, []byte("a node is running on")) || !bytes.Contains(out, []byte("--gateway")) || !bytes.Contains(out, []byte("recovery words of this invite's account are in")) {
 		t.Fatalf("%v: %s", err, out)
 	}
 	if after, _ := os.ReadFile(file); !bytes.Equal(before, after) {
