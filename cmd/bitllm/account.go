@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -43,11 +44,7 @@ func accountCmd(args []string, home string) {
 	gatewayKey := fs.String("gateway-key", os.Getenv("BITLLM_GATEWAY_KEY"), "the gateway's key, if it was started with one (default $BITLLM_GATEWAY_KEY)")
 	name := fs.String("name", "", "display name shown in the credits table (max 32 bytes)")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, accountUsage) }
-	sub := "show"
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		sub, args = args[0], args[1:]
-	}
-	fs.Parse(args)
+	sub := cmp.Or(parseAction(fs, args), "show")
 
 	os.MkdirAll(*data, 0o700)
 	nodeKey, err := node.LoadKey(filepath.Join(*data, "identity.key"))
