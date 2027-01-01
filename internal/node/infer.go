@@ -18,6 +18,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -464,6 +465,44 @@ func firstChar(r *bufio.Reader) byte {
 	}
 }
 
+// saysEnd reports whether a line of our own server names a finish_reason,
+// wherever its dialect puts it, but not inside what the model wrote: the
+// arguments of a tool call may come as an object with any key. A line that
+// cannot be read gets the benefit of the doubt.
+func saysEnd(line []byte) bool {
+	if !finishReason.Match(line) {
+		return false
+	}
+	data, _ := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:"))
+	var doc any
+	if json.Unmarshal(notJSON.ReplaceAll(data, []byte("${1}null")), &doc) != nil {
+		return true
+	}
+	return namesEnd(doc)
+}
+
+func namesEnd(v any) bool {
+	switch v := v.(type) {
+	case []any:
+		return slices.ContainsFunc(v, namesEnd)
+	case map[string]any:
+		for k, x := range v {
+			switch k {
+			case "arguments", "input", "content", "partial_json": // the model's
+				continue
+			case "finish_reason":
+				if s, _ := x.(string); s != "" {
+					return true
+				}
+			}
+			if namesEnd(x) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // pipeOwn passes an answer of our own server on to the local client. Nothing
 // is counted or signed here, so any server's dialect will do: only an answer
 // that visibly ends too early is an error.
@@ -486,7 +525,7 @@ func pipeOwn(head *firstByte, src io.Reader) error {
 	var m meter
 	ended := false
 	err := pipeLines(writerFunc(func(line []byte) (int, error) {
-		ended = ended || finishReason.Match(line)
+		ended = ended || saysEnd(line)
 		return head.Write(line)
 	}), head.flush, r, &m, 0)
 	switch {
