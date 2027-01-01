@@ -18,7 +18,6 @@ import (
 	"github.com/bitllm-org/bitllm/internal/account"
 	"github.com/bitllm-org/bitllm/internal/members"
 	"github.com/bitllm-org/bitllm/internal/node"
-	"github.com/bitllm-org/bitllm/internal/store"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -359,19 +358,42 @@ func acceptCmd(args []string, home string) {
 	}
 }
 
-// saveWords writes the words, keeping whatever else is already there, also a
-// file that cannot be read.
+// saveWords writes the words, keeping under another name whatever else is
+// already there, also a file that cannot be read. It never writes over a file,
+// so commands at the same time lose nothing either.
 func saveWords(path, words string) error {
-	old, err := os.ReadFile(path)
-	if err == nil && strings.TrimSpace(string(old)) == words {
+	same := func() bool {
+		b, err := os.ReadFile(path)
+		return err == nil && strings.TrimSpace(string(b)) == words
+	}
+	if same() {
 		return nil
 	}
-	if !errors.Is(err, os.ErrNotExist) {
-		if err := os.Rename(path, fmt.Sprintf("%s.prev-%d", path, time.Now().Unix())); err != nil {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp") // for this user only
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(words + "\n")
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	for range 100 {
+		if err = os.Link(f.Name(), path); err == nil {
+			return nil
+		}
+		if _, gone := os.Lstat(path); errors.Is(gone, os.ErrNotExist) && !errors.Is(err, os.ErrExist) {
+			return os.Rename(f.Name(), path) // no hard links on this disk
+		}
+		if same() {
+			return nil
+		}
+		prev := fmt.Sprintf("%s.prev-%d-%d", path, time.Now().UnixNano(), os.Getpid())
+		if err = os.Rename(path, prev); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
-	return store.WriteFile(path, []byte(words+"\n"), 0o600)
+	return fmt.Errorf("cannot save the recovery words in %s: %w", path, err)
 }
 
 // waitMember polls the running node until it counts this node's account as a

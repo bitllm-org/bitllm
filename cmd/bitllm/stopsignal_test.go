@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -111,9 +110,9 @@ func TestParallelLinksAreNotANode(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			out, _ := runMain(ctx, dir, "accept", zeroCode, "--data", dir, "--gateway", dead, "--wait", "0s").CombinedOutput()
-			if bytes.Contains(out, []byte("a node is running on")) {
-				t.Errorf("no node runs, but: %s", out)
+			out, err := runMain(ctx, dir, "accept", zeroCode, "--data", dir, "--gateway", dead, "--wait", "0s").CombinedOutput()
+			if err != nil {
+				t.Errorf("%v: %s", err, out)
 			}
 		}()
 	}
