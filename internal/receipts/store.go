@@ -101,6 +101,7 @@ type Receipts struct {
 	path    string
 	f       *os.File
 	torn    bool // the file ends in a line cut short: the next one starts with a newline
+	unsaved bool // a receipt could not be written and is only held in memory
 	size    int64
 	id      string
 	seen    map[jobKey]struct{}
@@ -520,11 +521,13 @@ func (rs *Receipts) Add(sr SignedReceipt) bool {
 	}
 	off := rs.size + int64(len(line)) - size
 	if rs.f == nil {
+		rs.unsaved = true
 		size = 0
 	} else if n, err := rs.f.Write(line); err != nil {
 		log.Printf("write %s: %v", rs.path, err)
 		rs.size += int64(n)
 		rs.torn = rs.torn || n > 0 // nothing is cut off: another process may have written since
+		rs.unsaved = true
 		size = 0
 	} else {
 		rs.size += int64(n)
@@ -555,11 +558,15 @@ func (rs *Receipts) Close() {
 	}
 }
 
-// Flush asks the disk to hold what was appended.
+// Flush asks the disk to hold what was appended. It fails if the file lacks a
+// receipt that is held here.
 func (rs *Receipts) Flush() error {
 	rs.mu.Lock()
-	f := rs.f
+	f, unsaved := rs.f, rs.unsaved
 	rs.mu.Unlock()
+	if unsaved {
+		return errors.New("some receipts could not be written")
+	}
 	if f == nil {
 		return nil
 	}

@@ -438,8 +438,7 @@ func (c *syncCursors) set(p peer.ID, cur syncCursor) {
 func (n *Node) syncReceipts(ctx context.Context, p peer.ID) (added int, err error) {
 	ctx, cancel := context.WithTimeout(ctx, n.cfg.SyncLimit)
 	defer cancel()
-	for {
-		cur := n.syncCursors.get(p)
+	for cur := n.syncCursors.get(p); ; {
 		if cur.Recent && n.allReceipts {
 			cur = syncCursor{}
 		}
@@ -449,10 +448,19 @@ func (n *Node) syncReceipts(ctx context.Context, p peer.ID) (added int, err erro
 			return added, err
 		}
 		next := syncCursor{Since: *end.Cursor, ID: end.StoreID, Recent: cur.Recent || end.Recent}
-		n.syncCursors.set(p, next)
+		// The saved cursor never passes receipts that the disk does not hold: the
+		// seed would not send them again after a crash.
+		if next != cur {
+			if err := n.receipts.Flush(); err != nil {
+				log.Printf("sync cursor of %s not saved: %v", p, err)
+			} else {
+				n.syncCursors.set(p, next)
+			}
+		}
 		if !end.More || next == cur {
 			return added, nil
 		}
+		cur = next
 	}
 }
 
