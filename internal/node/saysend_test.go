@@ -51,4 +51,9 @@ func TestOwnStreamEndIsNotTheModels(t *testing.T) {
 			t.Errorf("cut at %s: %d %v %q", line, code, err, body)
 		}
 	}
+	// A stream may end its lines with CR alone; then all of it is one line here.
+	ans.Store(strings.ReplaceAll(rvText+rvStop, "\n", "\r"))
+	if code, body, err := rvAsk(t, n, "/chat/completions", rvStreamReq); code != 200 || err != nil {
+		t.Errorf("CR line ends: %d %v %q", code, err, body)
+	}
 }

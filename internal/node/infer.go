@@ -476,7 +476,7 @@ func saysEnd(line []byte) bool {
 	data, _ := bytes.CutPrefix(bytes.TrimSpace(line), []byte("data:"))
 	var doc any
 	if json.Unmarshal(notJSON.ReplaceAll(data, []byte("${1}null")), &doc) != nil {
-		return bytes.HasSuffix(line, []byte("\n"))
+		return bytes.HasSuffix(line, []byte("\n")) || bytes.HasSuffix(line, []byte("\r"))
 	}
 	return namesEnd(doc)
 }
