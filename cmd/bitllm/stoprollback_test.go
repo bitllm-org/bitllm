@@ -29,7 +29,7 @@ func stateOf(t *testing.T, in *install) map[string]any {
 
 // stopDuringRollback starts a release that must go back, and stops it while the previous
 // binary is asked for its version, which here takes 3 s.
-func stopDuringRollback(t *testing.T, group bool, sig syscall.Signal) (*install, string, error, time.Duration) {
+func stopDuringRollback(t *testing.T, group bool, sig syscall.Signal) (*install, string, time.Duration, error) {
 	in := newInstall(t, failedAllItsStarts())
 	mark := in.home + "/asked"
 	slow := strings.Replace(prevScript, "then echo", "then touch "+mark+"; sleep 3; echo", 1)
@@ -60,12 +60,12 @@ func stopDuringRollback(t *testing.T, group bool, sig syscall.Signal) (*install,
 	sent := time.Now()
 	syscall.Kill(pid, sig)
 	err := cmd.Wait()
-	return in, out.String(), err, time.Since(sent)
+	return in, out.String(), time.Since(sent), err
 }
 
 // The node went back on disk, and ends without a restart.
 func TestStopDuringRollback(t *testing.T) {
-	in, out, err, took := stopDuringRollback(t, false, syscall.SIGTERM)
+	in, out, took, err := stopDuringRollback(t, false, syscall.SIGTERM)
 	t.Logf("%v after %v, state %v\n%s", err, took, stateOf(t, in), out)
 	if strings.Contains(out, "previous binary ran") {
 		t.Error("restarted after a stop")
@@ -80,7 +80,7 @@ func TestStopDuringRollback(t *testing.T) {
 
 // Ctrl-C and systemctl stop reach the whole group, so also the child.
 func TestStopOfTheGroupDuringRollback(t *testing.T) {
-	in, out, err, took := stopDuringRollback(t, true, syscall.SIGINT)
+	in, out, took, err := stopDuringRollback(t, true, syscall.SIGINT)
 	st := stateOf(t, in)
 	t.Logf("%v after %v, state %v\n%s", err, took, st, out)
 	if st["rolled_back_from"] != failingRelease && st["attempts"] != float64(3) {
