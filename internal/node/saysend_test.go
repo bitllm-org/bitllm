@@ -25,6 +25,8 @@ func TestOwnStreamEndIsNotTheModels(t *testing.T) {
 		`{"finish_reason":"stop"}`:                                                                             true,
 		`{'choices':[{"finish_reason":"stop"}]}`:                                                               true, // not JSON
 		`{"choices":[{"delta":{"tool_calls":[{"function":{"parameters":{"finish_reason":"stop"}}}]}}]}`:        false,
+		`{"choices":[{"delta":{"reasoning":{"finish_reason":"stop"}},"finish_reason":null}]}`:                  false,
+		`{"choices":[{"delta":{"reasoning_content":{"finish_reason":"stop"}},"finish_reason":null}]}`:          false,
 		`{"choices":[{"delta":{"content":"x","parsed":{"finish_reason":"stop"}},"finish_reason":null}]}`:       false,
 		`{"choices":[{"delta":{"content":"x"},"finish_reason":null}]}`:                                         false,
 		`{"choices":[{"delta":{"content":"\"finish_reason\":\"stop\""},"finish_reason":null}]}`:                false,

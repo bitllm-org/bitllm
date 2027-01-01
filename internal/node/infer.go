@@ -489,7 +489,7 @@ func namesEnd(v any) bool {
 		for k, x := range v {
 			switch k {
 			case "tool_calls", "function_call", "function", "arguments", "args", "parameters", "input",
-				"content", "parsed", "partial_json": // the model's
+				"content", "parsed", "partial_json", "reasoning", "reasoning_content", "thinking": // the model's
 				continue
 			case "finish_reason":
 				if s, _ := x.(string); s != "" {

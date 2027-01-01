@@ -346,7 +346,7 @@ func acceptCmd(args []string, home string) {
 	}
 	msg, err := linkNode(self, nodeKey, *data, key, *name, *gateway, *gatewayKey)
 	if err != nil {
-		fail(err)
+		fail(fmt.Errorf("%w\n%s already holds the recovery words of this invite's account; words of another account that were there are kept beside it as account.words.prev-*", err, filepath.Join(*data, "account.words")))
 	}
 	fmt.Println(msg)
 	fmt.Printf("Recovery words saved to %s.\n", filepath.Join(*data, "account.words"))
