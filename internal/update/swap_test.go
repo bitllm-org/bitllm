@@ -318,6 +318,21 @@ func TestSwapRenamesFailures(t *testing.T) {
 		wantNoFile(t, src)
 		wantNoFile(t, betweenPath(dst))
 	})
+	t.Run("prev runs and dst does not: dst is there at every step", func(t *testing.T) {
+		src, dst := swapFiles(t)
+		fs := watchedFS(t, dst)
+		remove := fs.remove
+		fs.remove = func(name string) error {
+			if name == PrevPath(dst) {
+				return errInjected
+			}
+			return remove(name)
+		}
+		if err := swapRenames(fs, src, dst); err != nil {
+			t.Fatal(err)
+		}
+		wantFile(t, dst, "new")
+	})
 	t.Run("nothing can be removed, and the second rename fails", func(t *testing.T) {
 		src, dst := swapFiles(t)
 		fs := osFS

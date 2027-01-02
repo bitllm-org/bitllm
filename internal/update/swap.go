@@ -68,16 +68,19 @@ func swapAtomic(fs fsOps, src, dst string) error {
 // back if the second rename fails.
 //
 // Windows deletes no program that runs. If the previous binary still does, as it
-// does between an update and the restart, it stays the one to go back to, and
-// the binary in between, which was never the node, makes way.
+// does between an update and the restart, it stays the one to go back to and src
+// replaces dst in one step, or in two where dst runs as well.
 func swapRenames(fs fsOps, src, dst string) error {
 	prev, between := PrevPath(dst), betweenPath(dst)
-	fs.remove(between) // left by a swap while it ran itself, as "bitllm update" does
+	fs.remove(between) // from an earlier swap
 	aside := prev
 	if _, err := os.Stat(dst); err == nil {
 		// Only a dst to keep makes the earlier previous binary stale.
 		if err := fs.remove(prev); err != nil && !os.IsNotExist(err) {
-			aside = between
+			if fs.rename(src, dst) == nil {
+				return nil
+			}
+			aside = between // dst runs, as in "bitllm update"
 		}
 		if err := fs.rename(dst, aside); err != nil {
 			return err
