@@ -27,17 +27,34 @@ in share.json in the data directory, so a restart does not undo it.
 
 `
 
+// parseAction parses flags with one word among them, before, between or after,
+// and returns the word, or "". A second word ends the command: ignoring it would
+// do something else than was asked.
+func parseAction(fs *flag.FlagSet, args []string) (action string) {
+	for fs.Parse(args); fs.NArg() > 0; fs.Parse(args) {
+		word := fs.Arg(0)
+		args = fs.Args()[1:]
+		if word == "" { // an empty variable in a script
+			continue
+		}
+		if action != "" {
+			// The word itself is not repeated: it may be one of the recovery words.
+			fmt.Fprintf(os.Stderr, "bitllm %s: one word is expected, and there is another\n\n", fs.Name())
+			fs.Usage()
+			os.Exit(2)
+		}
+		action = word
+	}
+	return action
+}
+
 func shareCmd(args []string) {
 	fs := flag.NewFlagSet("share", flag.ExitOnError)
 	gateway := fs.String("gateway", "127.0.0.1:7778", "gateway of the running node")
 	gatewayKey := fs.String("gateway-key", os.Getenv("BITLLM_GATEWAY_KEY"), "the gateway's key, if it was started with one (default $BITLLM_GATEWAY_KEY)")
 	asJSON := fs.Bool("json", false, "print the node's answer as JSON")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, shareUsage); fs.PrintDefaults() }
-	sub := ""
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		sub, args = args[0], args[1:]
-	}
-	fs.Parse(args)
+	sub := parseAction(fs, args)
 	var resp *http.Response
 	var err error
 	switch sub {

@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
+	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -18,6 +20,7 @@ import (
 	"github.com/bitllm-org/bitllm/internal/account"
 	"github.com/bitllm-org/bitllm/internal/members"
 	"github.com/bitllm-org/bitllm/internal/node"
+	"github.com/bitllm-org/bitllm/internal/store"
 	"github.com/decred/dcrd/dcrec/secp256k1/v4"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -43,11 +46,7 @@ func accountCmd(args []string, home string) {
 	gatewayKey := fs.String("gateway-key", os.Getenv("BITLLM_GATEWAY_KEY"), "the gateway's key, if it was started with one (default $BITLLM_GATEWAY_KEY)")
 	name := fs.String("name", "", "display name shown in the credits table (max 32 bytes)")
 	fs.Usage = func() { fmt.Fprint(os.Stderr, accountUsage) }
-	sub := "show"
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		sub, args = args[0], args[1:]
-	}
-	fs.Parse(args)
+	sub := cmp.Or(parseAction(fs, args), "show")
 
 	os.MkdirAll(*data, 0o700)
 	nodeKey, err := node.LoadKey(filepath.Join(*data, "identity.key"))
@@ -55,13 +54,11 @@ func accountCmd(args []string, home string) {
 		fail(err)
 	}
 	self, _ := peer.IDFromPrivateKey(nodeKey)
-	claims := account.OpenClaims(filepath.Join(*data, "claims.json"))
-	claims.SetSelf(self.String()) // this process exits right after linking, so the claim is written at once
 
 	var key *secp256k1.PrivateKey
 	switch sub {
 	case "show":
-		if c, ok := claims.Get(self.String()); ok {
+		if c, ok := account.OpenClaims(filepath.Join(*data, "claims.json")).Get(self.String()); ok {
 			fmt.Printf("node %s\nowner %s\nname %q\nlinked %s\n", self, account.ChecksumAddress(c.Owner), c.Name, time.Unix(c.Time, 0).Format(time.RFC3339))
 		} else {
 			fmt.Printf("node %s is not linked to an account.\n\n%s", self, accountUsage)
@@ -87,7 +84,7 @@ func accountCmd(args []string, home string) {
 		os.Exit(2)
 	}
 
-	msg, err := linkNode(self, nodeKey, claims, key, *name, *gateway, *gatewayKey)
+	msg, err := linkNode(self, nodeKey, *data, key, *name, *gateway, *gatewayKey)
 	if err != nil {
 		fail(err)
 	}
@@ -96,14 +93,16 @@ func accountCmd(args []string, home string) {
 
 // linkNode ties this node to the account key: through the running node, which
 // also gossips the claim right away, or else in claims.json for the next start.
-func linkNode(self peer.ID, nodeKey crypto.PrivKey, claims *account.Claims, key *secp256k1.PrivateKey, name, gateway, gatewayKey string) (string, error) {
+// While a node runs, that file is only the node's to write.
+func linkNode(self peer.ID, nodeKey crypto.PrivKey, data string, key *secp256k1.PrivateKey, name, gateway, gatewayKey string) (string, error) {
 	c, err := account.NewClaim(self, account.EthAddress(key.PubKey()), name)
 	if err != nil {
 		return "", err
 	}
 	c.OwnerSig = hex.EncodeToString(account.EthSign(key, c.Message()))
 	body, _ := json.Marshal(map[string]any{"owner": c.Owner, "name": c.Name, "time": c.Time, "owner_sig": c.OwnerSig})
-	if resp, err := postGateway(gateway, gatewayKey, "/account/link", body); err == nil {
+	resp, postErr := postGateway(gateway, gatewayKey, "/account/link", body)
+	if postErr == nil {
 		defer resp.Body.Close()
 		if resp.StatusCode != 200 {
 			var e struct{ Error struct{ Message string } }
@@ -115,8 +114,26 @@ func linkNode(self peer.ID, nodeKey crypto.PrivKey, claims *account.Claims, key 
 	if err := account.SignClaimAsNode(c, nodeKey); err != nil {
 		return "", err
 	}
-	if !claims.Add(*c) {
-		return "", fmt.Errorf("claim rejected")
+	err = node.WithoutNode(data, func() error {
+		claims := account.OpenClaims(filepath.Join(data, "claims.json"))
+		claims.SetSelf(self.String()) // written at once: this process may exit right after linking
+		if !claims.Add(*c) {
+			// The node may have stored it and ended before it answered.
+			if has, ok := claims.Get(c.Node); ok && has.Owner == c.Owner && has.Name == c.Name && has.Time >= c.Time {
+				return nil
+			}
+			return fmt.Errorf("claim rejected")
+		}
+		if err := claims.Flush(); err != nil { // Add only logs a failed write
+			return fmt.Errorf("the link is not saved: %w", err)
+		}
+		return nil
+	})
+	if errors.Is(err, node.ErrNodeRunning) {
+		return "", fmt.Errorf("a node is running on %s but does not answer at %s (%v), so it may not be linked. If it is just starting or stopping, try again in a minute. Otherwise give this command the node's --gateway, or stop the node, and link again (bitllm account link, or bitllm accept with the same code)", data, gateway, postErr)
+	}
+	if err != nil {
+		return "", err
 	}
 	return fmt.Sprintf("Linked node %s to %s. It is announced when the node starts.", self, account.ChecksumAddress(c.Owner)), nil
 }
@@ -327,11 +344,9 @@ func acceptCmd(args []string, home string) {
 	if err := saveWords(filepath.Join(*data, "account.words"), words); err != nil {
 		fail(err)
 	}
-	claims := account.OpenClaims(filepath.Join(*data, "claims.json"))
-	claims.SetSelf(self.String()) // written at once, as in accountCmd: this process may exit right after linking
-	msg, err := linkNode(self, nodeKey, claims, key, *name, *gateway, *gatewayKey)
+	msg, err := linkNode(self, nodeKey, *data, key, *name, *gateway, *gatewayKey)
 	if err != nil {
-		fail(err)
+		fail(fmt.Errorf("%w\nThe recovery words of this invite's account are in %s, or beside it in an account.words.prev-* file if another accept ran at the same time", err, filepath.Join(*data, "account.words")))
 	}
 	fmt.Println(msg)
 	fmt.Printf("Recovery words saved to %s.\n", filepath.Join(*data, "account.words"))
@@ -342,14 +357,57 @@ func acceptCmd(args []string, home string) {
 	}
 }
 
-// saveWords writes the words, keeping any different words already there.
+// createWhole writes a file that must not be there yet. A command that finds it
+// half written moves it aside, and the writing goes on in the same file.
+func createWhole(path, text string) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(text)
+	return errors.Join(err, f.Sync(), f.Close())
+}
+
+// saveWords writes the words, keeping under another name whatever else is
+// already there, also a file that cannot be read. It never writes over a file,
+// so commands at the same time lose nothing either.
 func saveWords(path, words string) error {
-	if old, err := os.ReadFile(path); err == nil && strings.TrimSpace(string(old)) != words {
-		if err := os.Rename(path, fmt.Sprintf("%s.prev-%d", path, time.Now().Unix())); err != nil {
+	same := func() bool {
+		b, err := os.ReadFile(path)
+		return err == nil && strings.TrimSpace(string(b)) == words
+	}
+	if same() {
+		return nil
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp") // for this user only
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(words + "\n")
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return err
+	}
+	for range 100 {
+		if err = os.Link(f.Name(), path); err != nil && !errors.Is(err, os.ErrExist) {
+			err = createWhole(path, words+"\n") // no hard links on this disk
+		}
+		if err == nil {
+			store.SyncDir(filepath.Dir(path))
+			return nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		if same() {
+			return nil
+		}
+		prev := fmt.Sprintf("%s.prev-%d-%s", path, time.Now().Unix(), rand.Text())
+		if err = os.Rename(path, prev); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
-	return os.WriteFile(path, []byte(words+"\n"), 0o600)
+	return fmt.Errorf("cannot save the recovery words in %s: %w", path, err)
 }
 
 // waitMember polls the running node until it counts this node's account as a

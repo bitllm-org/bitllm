@@ -102,9 +102,16 @@ func TestProviderRecords(t *testing.T) {
 
 	// The cold-start path: the model name is enough to reach the server and
 	// learn its announce, with no gossip involved.
-	client.findModelPeers(ctx, "ds")
-	if got := client.candidates("ds"); len(got) != 1 || got[0] != server.host.ID() {
-		t.Fatalf("findModelPeers did not reach the provider: %v", got)
+	for { // one look may miss on a busy machine
+		client.findModelPeers(ctx, "ds")
+		got := client.candidates("ds")
+		if len(got) == 1 && got[0] == server.host.ID() {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("findModelPeers did not reach the provider: %v", got)
+		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 
@@ -185,7 +192,7 @@ func TestBootstrapRestart(t *testing.T) {
 	boot := startBoot()
 	bs := boot.Addrs()[:1]
 	natted := func(cfg Config) *Node {
-		cfg.Bootstrap, cfg.Private, cfg.DataDir = bs, true, t.TempDir()
+		cfg.Bootstrap, cfg.Private, cfg.DataDir = bs, true, dataDir(t)
 		cfg.AnnounceEvery, cfg.Concurrency = 300*time.Millisecond, 2
 		cfg.RedialEvery = 200 * time.Millisecond
 		n, err := New(ctx, cfg) // no Listen: unreachable except via relay

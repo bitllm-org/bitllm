@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
 	"os"
 	"strings"
@@ -371,11 +372,14 @@ func (n *Node) handleSync2(s network.Stream) {
 	})
 }
 
-// syncCursors is where each seed's sync left off, in a small file.
+// syncCursors is where each seed's sync left off, in a small file. The file may
+// be behind: a cursor there never passes receipts that the disk does not hold,
+// since the seed would not send them again after a crash.
 type syncCursors struct {
-	mu   sync.Mutex
-	path string
-	by   map[string]syncCursor
+	mu    sync.Mutex
+	path  string
+	by    map[string]syncCursor
+	saved map[string]syncCursor
 }
 
 type syncCursor struct {
@@ -387,7 +391,7 @@ type syncCursor struct {
 }
 
 func openSyncCursors(path string) *syncCursors {
-	c := &syncCursors{path: path, by: map[string]syncCursor{}}
+	c := &syncCursors{path: path, by: map[string]syncCursor{}, saved: map[string]syncCursor{}}
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return c
@@ -396,6 +400,7 @@ func openSyncCursors(path string) *syncCursors {
 		log.Printf("sync cursors %s: %v (starting over)", path, err)
 		c.by = map[string]syncCursor{}
 	}
+	c.saved = maps.Clone(c.by)
 	return c
 }
 
@@ -418,14 +423,19 @@ func (c *syncCursors) partial() bool {
 	return false
 }
 
-func (c *syncCursors) set(p peer.ID, cur syncCursor) {
+// set notes cur, and saves it if the disk holds what came before it.
+func (c *syncCursors) set(p peer.ID, cur syncCursor, held bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, ok := c.by[p.String()]; !ok && len(c.by) >= syncMaxCursors {
-		c.by = map[string]syncCursor{} // a cursor is only a saving; losing one is safe
+		c.by, c.saved = map[string]syncCursor{}, map[string]syncCursor{} // a cursor is only a saving; losing one is safe
 	}
 	c.by[p.String()] = cur
-	b, _ := json.Marshal(c.by)
+	if !held {
+		return
+	}
+	c.saved[p.String()] = cur
+	b, _ := json.Marshal(c.saved)
 	if err := store.WriteFile(c.path, b, 0o600); err != nil {
 		log.Printf("sync cursors: %v", err)
 	}
@@ -449,7 +459,13 @@ func (n *Node) syncReceipts(ctx context.Context, p peer.ID) (added int, err erro
 			return added, err
 		}
 		next := syncCursor{Since: *end.Cursor, ID: end.StoreID, Recent: cur.Recent || end.Recent}
-		n.syncCursors.set(p, next)
+		if next != cur {
+			err := n.receipts.Flush()
+			if err != nil {
+				log.Printf("sync cursor of %s not saved, the next start syncs these receipts again: %v", p, err)
+			}
+			n.syncCursors.set(p, next, err == nil)
+		}
 		if !end.More || next == cur {
 			return added, nil
 		}

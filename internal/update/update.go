@@ -755,6 +755,9 @@ func (r *Runner) restartWhenIdle(ctx context.Context, tag string) {
 		return
 	}
 	r.markPending(tag)
+	if ctx.Err() != nil { // the new process would not know of the stop
+		return
+	}
 	if err := r.Restart(r.Executable); err != nil {
 		r.logf("update: restart: %v (trying again at the next check, the next start uses %s)", err, tag)
 	}
@@ -799,6 +802,11 @@ func (r *Runner) markHealthy() {
 		return
 	}
 	r.updateState(func(st *state) {
+		// This start went back from this very release but could not restart, so
+		// it runs on in memory only. The binary on disk is the older one.
+		if st.RolledBackFrom == r.Current {
+			return
+		}
 		st.Healthy = r.Current
 		// A pending tag for another version is a release installed and waiting
 		// for its restart. Its start has not been counted, and it still must be.

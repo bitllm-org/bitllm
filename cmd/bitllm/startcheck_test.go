@@ -25,6 +25,9 @@ const runMainEnv = "BITLLM_TEST_RUN_MAIN"
 func TestMain(m *testing.M) {
 	if v := os.Getenv(runMainEnv); v != "" {
 		node.Version = v
+		if d, err := time.ParseDuration(os.Getenv("BITLLM_TEST_LOCK_WAIT")); err == nil {
+			lockWait = d
+		}
 		main()
 		return
 	}
@@ -283,7 +286,7 @@ func TestStartCheckLeavesDevBuildsAlone(t *testing.T) {
 		t.Skip("this test binary was built as a release")
 	}
 	in := newInstall(t, map[string]any{"applied": node.Version, "pending_tag": node.Version, "attempts": 3})
-	if got := startCheck(in.data, true); got != "" {
+	if got := startCheck(t.Context(), in.data, true); got != "" {
 		t.Errorf("startCheck = %q", got)
 	}
 	in.wantUntouched(t)

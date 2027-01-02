@@ -66,24 +66,42 @@ func swapAtomic(fs fsOps, src, dst string) error {
 
 // swapRenames moves dst out of the way and src into its place, and puts dst
 // back if the second rename fails.
+//
+// Windows deletes no program that runs. If the previous binary still does, as it
+// does between an update and the restart, it stays the one to go back to and src
+// replaces dst in one step, or in two where dst runs as well.
 func swapRenames(fs fsOps, src, dst string) error {
-	prev := PrevPath(dst)
+	prev, between := PrevPath(dst), betweenPath(dst)
+	fs.remove(between) // from an earlier swap
+	aside := prev
 	if _, err := os.Stat(dst); err == nil {
 		// Only a dst to keep makes the earlier previous binary stale.
 		if err := fs.remove(prev); err != nil && !os.IsNotExist(err) {
-			return err
+			if fs.rename(src, dst) == nil {
+				return nil
+			}
+			aside = between // dst runs, as in "bitllm update"
 		}
-		if err := fs.rename(dst, prev); err != nil {
+		if err := fs.rename(dst, aside); err != nil {
 			return err
 		}
 	}
 	if err := fs.rename(src, dst); err != nil {
-		if _, e := os.Stat(prev); e == nil {
-			fs.rename(prev, dst)
+		if _, e := os.Stat(aside); e == nil {
+			fs.rename(aside, dst)
 		}
 		return err
 	}
+	if aside == between {
+		fs.remove(between)
+	}
 	return nil
+}
+
+// betweenPath is where swapRenames puts a binary that is not kept.
+func betweenPath(dst string) string {
+	ext := filepath.Ext(dst)
+	return strings.TrimSuffix(dst, ext) + ".old" + ext
 }
 
 // swapBack undoes Swap: the binary at PrevPath(dst) takes the place of dst, and

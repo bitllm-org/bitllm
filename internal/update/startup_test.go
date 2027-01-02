@@ -370,10 +370,13 @@ func TestStartSwapFailureCarriesOn(t *testing.T) {
 	if len(f.restarts) != 0 {
 		t.Error("restarted")
 	}
-	// The next start tries again.
-	if got := f.read(t).Attempts; got != maxStartAttempts {
-		t.Errorf("attempts = %d", got)
+	// The next start tries again, also when this one was stopped by a signal.
+	(&Runner{Current: tag, DataDir: f.data, Logf: t.Logf}).Stopped()
+	f.s.fs = osFS
+	if got := f.s.check(); got != tag {
+		t.Errorf("the next start returned %q, want a way back from %q", got, tag)
 	}
+	wantFile(t, f.exe, "old")
 }
 
 func TestStartCorruptStateCarriesOn(t *testing.T) {
