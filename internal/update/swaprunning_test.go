@@ -21,8 +21,8 @@ func TestWaitHelper(t *testing.T) {
 	io.Copy(io.Discard, os.Stdin)
 }
 
-// runHere copies this test binary to path and runs it until stop is called.
-func runHere(t *testing.T, path string) (stop func()) {
+// copyHere copies this test binary to path.
+func copyHere(t *testing.T, path string) {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
@@ -31,6 +31,11 @@ func runHere(t *testing.T, path string) (stop func()) {
 	if err := copyDurable(self, path); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// runHere runs the test binary at path until stop is called.
+func runHere(t *testing.T, path string) (stop func()) {
+	t.Helper()
 	cmd := exec.Command(path, "-test.run=^TestWaitHelper$")
 	cmd.Env = append(os.Environ(), waitHelperEnv+"=1")
 	in, err := cmd.StdinPipe()
@@ -67,6 +72,7 @@ func TestSwapAgainWhileTheReplacedProgramRuns(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		dst += ".exe"
 	}
+	copyHere(t, dst)
 	stop := runHere(t, dst)
 	program, err := os.ReadFile(dst)
 	if err != nil {
@@ -101,39 +107,34 @@ func TestSwapAgainWhileTheReplacedProgramRuns(t *testing.T) {
 // The same by hand: "bitllm update" is itself the program it replaces.
 func TestSwapWhileBothProgramsRun(t *testing.T) {
 	dir := t.TempDir()
-	dst := filepath.Join(dir, "bitllm.exe")
-	stopNode := runHere(t, dst)
-	first := filepath.Join(dir, "first")
-	stopUpdate := runHere(t, first)
-	stopUpdate() // only its file is needed here
-	if err := Swap(first, dst); err != nil {
-		t.Fatal(err)
-	}
-	cmd := exec.Command(dst, "-test.run=^TestWaitHelper$")
-	cmd.Env = append(os.Environ(), waitHelperEnv+"=1")
-	in, err := cmd.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatal(err)
-	}
-	defer cmd.Wait()
-	defer in.Close()
-	if _, err := io.ReadFull(out, make([]byte, 3)); err != nil {
-		t.Fatal(err)
-	}
-	src := filepath.Join(dir, "download")
-	if err := os.WriteFile(src, []byte("two"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	dst, src := filepath.Join(dir, "bitllm.exe"), filepath.Join(dir, "download")
+	copyHere(t, dst)
+	runHere(t, dst)
+	copyHere(t, src)
 	if err := Swap(src, dst); err != nil {
 		t.Fatal(err)
 	}
-	wantFile(t, dst, "two")
-	stopNode()
+	stopUpdate := runHere(t, dst)
+	for _, body := range []string{"two", "three"} {
+		if err := os.WriteFile(src, []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := Swap(src, dst); err != nil {
+			t.Fatalf("release %s: %v", body, err)
+		}
+		wantFile(t, dst, body)
+		stopUpdate() // a command ends after its update
+	}
+	wantNoFile(t, betweenPath(dst))
+}
+
+// Fetch runs a download before it has its real name, which has no .exe on Windows.
+func TestADownloadRunsUnderItsTemporaryName(t *testing.T) {
+	f, err := os.CreateTemp(t.TempDir(), ".bitllm-update-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	copyHere(t, f.Name())
+	runHere(t, f.Name())
 }

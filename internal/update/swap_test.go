@@ -301,10 +301,33 @@ func TestFailedPath(t *testing.T) {
 
 // Each failing step of the two-rename swap leaves at least one binary to start.
 func TestSwapRenamesFailures(t *testing.T) {
-	t.Run("stale prev cannot be removed", func(t *testing.T) {
+	t.Run("prev cannot be removed, as while it runs", func(t *testing.T) {
+		src, dst := swapFiles(t)
+		fs := osFS
+		fs.remove = func(name string) error {
+			if name == PrevPath(dst) {
+				return errInjected
+			}
+			return os.Remove(name)
+		}
+		if err := swapRenames(fs, src, dst); err != nil {
+			t.Fatal(err)
+		}
+		wantFile(t, dst, "new")
+		wantFile(t, PrevPath(dst), "stale")
+		wantNoFile(t, src)
+		wantNoFile(t, betweenPath(dst))
+	})
+	t.Run("nothing can be removed, and the second rename fails", func(t *testing.T) {
 		src, dst := swapFiles(t)
 		fs := osFS
 		fs.remove = func(string) error { return errInjected }
+		fs.rename = func(oldpath, newpath string) error {
+			if oldpath == src {
+				return errInjected
+			}
+			return os.Rename(oldpath, newpath)
+		}
 		if err := swapRenames(fs, src, dst); !errors.Is(err, errInjected) {
 			t.Fatalf("swapRenames = %v", err)
 		}
