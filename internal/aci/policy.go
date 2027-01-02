@@ -61,6 +61,13 @@ var DefaultPolicy = Policy{Apps: phalaApps, Chain: DefaultChain, Accept: []Measu
 		AppID:       phalaEthApp,
 		KeyProvider: kmsProvider(phalaEthKMS),
 	},
+	{
+		Name:        "private-ai-gateway ee75c66 on dstack-0.6.7 (tee.redpill.ai, 2027-01-02)",
+		MRTD:        "2a674327c50218dba880066b349b8d559d749ed68dce33fd651c184a877d084b07a9e583767a7ad5da13ed91deec2b70",
+		RTMR1:       "21d36d7a206505748362d8d6621add7d1ffd286f9f0621a9186f78f4cf83d7534453349f8ba88e4855e43c083628c33a",
+		RTMR2:       "d234c5ee806a40c0290470f72eba805ef56d002a03b671b663370d9567a4fde7e0e9b16860a12bf4c5bbafa75f5a85a6",
+		ComposeHash: "e65a5f54b47a8ed91b52b3c293b45980623dfca9091170efb86fbdacef41c615",
+	},
 }}
 
 // Phala's RedPill gateway app contracts. The Base one served until
